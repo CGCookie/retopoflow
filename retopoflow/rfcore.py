@@ -44,8 +44,8 @@ from ..config.keymaps import (
 from .common.bmesh import get_object_bmesh, get_bmesh_emesh, clear_object_bmesh, free_object_bmeshes
 from .common.bpy_helper import bpy_ops_retopoflow, RFCORE_OPERATOR_BL_IDNAME, BL_SPACE_TYPES
 from .common.operator import RFOperator_Base, RFOperator, RFOperator_Execute, RFRegisterClass, RFAssetShelf
-from .common.raycast import prep_raycast_valid_sources, iter_all_valid_sources, invalidate_source_caches
-from .common.accel import SourceCache, clear_target_verts_kd
+from .common.raycast import iter_all_valid_sources, invalidate_source_caches
+from .common.accel import SourceCache, SourceBVHWarmup, clear_target_verts_kd
 from .common.interface import show_message
 from .common import icons as icons_module
 from ..addon_common.common.drawing import free_shaders_and_batches
@@ -412,7 +412,7 @@ class RFCore:
         # get the statusbar text from the active/selected RFTool.
         if tool_idname := RFCore.selected_RFTool_idname:
             if StatusbarYield.is_active():
-                if SourceCache.building:
+                if SourceCache.building or SourceBVHWarmup.building:
                     StatusbarYield.cancel() # While source cache builds, force RF status bar back so progress is visible.
                 return  # Currently showing native status bar for external op report: don't re-register yet
             RFCore.km_context = 'init'
@@ -437,7 +437,7 @@ class RFCore:
             return
 
         if StatusbarYield.is_active():
-            if not SourceCache.building:
+            if not (SourceCache.building or SourceBVHWarmup.building):
                 return
 
             # Source-cache progress should stay visible even if yield is active.
@@ -1162,7 +1162,7 @@ class RFCore:
             _elapsed       = time.monotonic() - RFCore._last_rf_mesh_update_time
             _has_geom      = any(u.is_updated_geometry for u in depsgraph.updates)
             # print(f'RF depsgraph: {_yield_active=} elapsed={_elapsed:.3f} {_has_geom=}')
-            if not SourceCache.building and not _yield_active and _elapsed > 0.2 and _has_geom:
+            if not (SourceCache.building or SourceBVHWarmup.building) and not _yield_active and _elapsed > 0.2 and _has_geom:
                 StatusbarYield.begin(3.0)
         except Exception as e:
             print(f'RF: external op detection error: {e}')
@@ -1348,7 +1348,9 @@ class RFCore_Operator(RFRegisterClass, bpy.types.Operator):
             print('COULD NOT FIND context.scene.retopoflow!')
             return {'CANCELLED'}
 
-        prep_raycast_valid_sources(context)
+        # Resets what is known about the sources. Any BVHs that Build on Enter needs are built over the
+        # next few frames to keep things responsive.
+        SourceBVHWarmup.request(context)
         context.window_manager.modal_handler_add(self)
         self.running_in_area = context.area
         self.is_running = True
@@ -1446,6 +1448,12 @@ class RFCore_Operator(RFRegisterClass, bpy.types.Operator):
         ):
             StatusbarYield.cancel()
             RFCore._update_statusbar(context)
+
+        # Ctrl starts drawing in most tools, so build the BVHs under the mouse now rather than partway into the stroke
+        if event.type in {'LEFT_CTRL', 'RIGHT_CTRL'} and event.value == 'PRESS' and not event.is_repeat:
+            mouse = (event.mouse_region_x, event.mouse_region_y)
+            if context.region.type == 'WINDOW' and 0 <= mouse[0] < context.region.width and 0 <= mouse[1] < context.region.height:
+                SourceBVHWarmup.request_under_mouse(context, mouse)
 
         if RFCore.is_controlling:
             try:

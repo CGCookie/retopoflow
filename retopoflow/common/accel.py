@@ -38,7 +38,11 @@ from .iter_utils import AttrIter, CastIter
 from .bmesh import edges_to_triangles, is_bmedge_boundary, bme_cos, get_bmesh_emesh
 from .bmesh_attributes import is_bmedge_edgemark, BMMarking
 from .maths import point_to_bvec3
-from .raycast import iter_all_valid_sources
+from .raycast import (
+    iter_all_valid_sources, ray_from_point, source_closest_point_on_mesh, source_bvh_built,
+    source_world_bounds, bounds_distance, ray_bounds_distance,
+    clear_has_faces_cache, clear_source_world_bvh_cache, clear_source_bounds_caches,
+)
 from ..rfglobals import RFGlobals
 
 class Accel:
@@ -1439,6 +1443,153 @@ def _source_mesh_cache_warmup_timer():
     ''' Timer entry point for SourceMeshCache background warmup. Stable identity so
     bpy.app.timers.is_registered() works correctly across calls. '''
     return SourceMeshCache._warmup_step()
+
+
+class SourceBVHWarmup:
+    ''' Builds Blender's BVH for sources before the first query that needs one, one source per timer tick. '''
+    building : bool = False   # progress is showing in the status bar
+    progress : float = 0.0
+    _queue   : list = []      # (object name, estimated face count) still to build
+    _total   : float = 0.0
+    _done    : float = 0.0
+    _built   : int = 0
+    _shown   : bool = False   # the status bar has had a frame to show progress before the first build
+    _started : float = 0.0
+    _start_delay   : float = 1.0 / 12.0  # lets the tool switch and overlays draw before the first build
+    _tick_interval : float = 1.0 / 60.0  # one build per tick, with a redraw in between
+    _quiet_faces   : int = 100_000       # anything smaller builds within a frame or two, so it isn't worth a progress bar
+
+    @classmethod
+    def request(cls, context: Context):
+        ''' Forget what is known about the sources, then queue the builds according to Build on Enter. '''
+        clear_has_faces_cache()          # sources may have changed while RF was not running
+        clear_source_world_bvh_cache()   # ... including their transforms
+        clear_source_bounds_caches()     # ... and Blender may have dropped their BVHs
+        cls.cancel()
+        match context.scene.retopoflow.snapping.source_bvh_build_on_enter:
+            case 'ALL':      sources = list(iter_all_valid_sources(context))
+            case 'VIEWPORT': sources = cls.in_viewport(context, list(iter_all_valid_sources(context)))
+            case _:          return
+        cls._enqueue(sources, delay=cls._start_delay)
+
+    @classmethod
+    def request_under_mouse(cls, context: Context, mouse: tuple[int, int]):
+        ''' Queue the sources whose bounds are under the mouse, nearest first, ahead of anything already queued.
+        These are the sources the first raycasts of a stroke started here would build. '''
+        ray_origin, ray_dir = ray_from_point(context, mouse)
+        if not ray_origin or not ray_dir: return
+        hits = []
+        for obj in iter_all_valid_sources(context):
+            if obj.name in source_bvh_built: continue
+            if (dist := ray_bounds_distance(source_world_bounds(obj, obj.matrix_world), ray_origin, ray_dir)) is not None:
+                hits.append((dist, obj))
+        hits.sort(key=lambda hit: hit[0])
+        cls._enqueue([obj for (_, obj) in hits], delay=0.0, first=True)
+
+    @staticmethod
+    def in_viewport(context: Context, sources: list) -> list:
+        ''' The sources whose bounds are at least partly in view, nearest the view's pivot first.
+        Bounds are boxes, so a source just outside the view or hidden behind another one still counts. '''
+        rv3d = context.region_data
+        if not rv3d: return sources
+        P = rv3d.perspective_matrix
+        visible = []
+        for obj in sources:
+            b = source_world_bounds(obj, obj.matrix_world)
+            corners = [P @ Vector((x, y, z, 1.0)) for x in (b[0], b[3]) for y in (b[1], b[4]) for z in (b[2], b[5])]
+            # Off screen only when every corner is past the same side of the view (or behind the near plane)
+            if any(all(test(c) for c in corners) for test in (
+                lambda c: c.x >  c.w, lambda c: c.x < -c.w,
+                lambda c: c.y >  c.w, lambda c: c.y < -c.w,
+                lambda c: c.z < -c.w,
+            )): continue
+            visible.append((bounds_distance(b, rv3d.view_location), obj))
+        visible.sort(key=lambda v: v[0])
+        return [obj for (_, obj) in visible]
+
+    @staticmethod
+    def estimated_faces(obj) -> int:
+        ''' Rough evaluated face count, which is roughly what a source's build costs, for weighting the progress bar.
+        Estimated from the original mesh because reading an evaluated mesh can force GPU subdivision onto the CPU. '''
+        faces = len(obj.data.polygons) if obj.type == 'MESH' else 0
+        for mod in obj.modifiers:
+            if mod.show_viewport and mod.type in {'MULTIRES', 'SUBSURF'}:
+                faces *= 4 ** mod.levels
+        return max(1, faces)
+
+    @staticmethod
+    def _build(name: str):
+        if obj := bpy.data.objects.get(name):
+            # closest_point because ray_cast tests the object's bounding box first and doesn't build BVH if it misses
+            source_closest_point_on_mesh(obj, Vector((0, 0, 0)))
+
+    @classmethod
+    def _enqueue(cls, objs: list, *, delay: float, first: bool = False):
+        queued = {name for (name, _) in cls._queue}
+        new = [(obj.name, cls.estimated_faces(obj)) for obj in objs if obj.name not in source_bvh_built and obj.name not in queued]
+        if not new: return
+        new_faces = sum(faces for (_, faces) in new)
+        if not cls._queue:
+            if new_faces < cls._quiet_faces:
+                for (name, _) in new: cls._build(name)
+                return
+            cls._total, cls._done, cls._built = 0.0, 0.0, 0
+            cls._shown = False
+            cls._started = time.time()
+        cls._queue = new + cls._queue if first else cls._queue + new
+        cls._total += new_faces
+        cls.progress = cls._done / cls._total
+        cls.building = True
+        if not bpy.app.timers.is_registered(_source_bvh_warmup_timer):
+            bpy.app.timers.register(_source_bvh_warmup_timer, first_interval=delay)
+
+    @classmethod
+    def _step(cls) -> 'float | None':
+        rfcore = RFGlobals.RFCore_None
+        if not cls._queue or rfcore is None or not rfcore.is_running:
+            cls._finish(completed=False)
+            return None
+        if not cls._shown:
+            # Spend the first tick only on drawing the progress bar, so it is up before anything blocks
+            cls._shown = True
+            SourceCache._tag_redraw()
+            return cls._tick_interval
+        # Skip past anything a query built since it was queued, then build the next one
+        while cls._queue:
+            name, faces = cls._queue.pop(0)
+            cls._done += faces
+            if name not in source_bvh_built:
+                cls._build(name)
+                cls._built += 1
+                break
+        cls.progress = cls._done / cls._total
+        if not cls._queue:
+            cls._finish(completed=True)
+            return None
+        SourceCache._tag_redraw()
+        return cls._tick_interval
+
+    @classmethod
+    def cancel(cls):
+        ''' Stops the warmup. Sources not yet built get their BVH on first use instead. '''
+        if not cls.building: return
+        if bpy.app.timers.is_registered(_source_bvh_warmup_timer):
+            bpy.app.timers.unregister(_source_bvh_warmup_timer)
+        cls._finish(completed=False)
+
+    @classmethod
+    def _finish(cls, *, completed: bool):
+        if completed:
+            print(f'SourceBVHWarmup: built {cls._built} source BVHs in {time.time() - cls._started:0.2f}secs')
+        cls._queue = []
+        cls.building = False
+        cls.progress = 0.0
+        SourceCache._tag_redraw()
+
+
+def _source_bvh_warmup_timer():
+    ''' Timer entry point for SourceBVHWarmup. Stable identity so bpy.app.timers.is_registered() works. '''
+    return SourceBVHWarmup._step()
 
 
 def world_normal_matrix(M : Matrix) -> Matrix:

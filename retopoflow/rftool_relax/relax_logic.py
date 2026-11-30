@@ -67,6 +67,8 @@ from ..common.raycast import (
     source_ray_cast,
     source_closest_point_on_mesh,
     source_world_bvh,
+    source_world_bounds,
+    bounds_distance,
 )
 from ..common.drawing import (
     Drawing,
@@ -1729,13 +1731,20 @@ class Relax_Logic(FeatureRunsMixin):
         rv3d_clip = context.region_data
         clip_active = bool(rv3d_clip and rv3d_clip.use_clip_planes)
         clip_planes = [tuple(p) for p in rv3d_clip.clip_planes] if clip_active else None
-        # Each tuple is (source, source-local <- world, world <- source-local, world BVH or None)
+        # Each tuple is (source, source-local <- world, world <- source-local, world BVH or None, local distance scale, world bounds)
         # single_source below combines the first two with M/Mi so the snap loop never needs to build them per vert.
         # A non-uniformly scaled source carries a world-space BVH instead.
+        # The local distance scale (Frobenius norm of Mi_s) limits how far a world distance can stretch in source-local space
+        # The world bounds let the snap loop skip a source without querying it, since querying builds its BVH.
         source_xforms = [
-            (obj_s, Mi_s @ M, M_s, source_world_bvh(context, obj_s, M_s) if nonuniform_s else None)
-            for (obj_s, M_s, Mi_s, _, nonuniform_s) in self.sources
+            (
+                obj_s, Mi_s @ M, M_s, source_world_bvh(context, obj_s, M_s) if nonuniform_s else None,
+                math.sqrt(Mi3_s[0].length_squared + Mi3_s[1].length_squared + Mi3_s[2].length_squared),
+                source_world_bounds(obj_s, M_s),
+            )
+            for (obj_s, M_s, Mi_s, Mi3_s, nonuniform_s) in self.sources
         ]
+        source_xforms_sorted = False
         single_source = None
         # Feature snapping does not disable this. The feature block above runs first and the one
         # later reader of co_world_snapped already falls back to M @ co_local_snapped.
@@ -2066,15 +2075,25 @@ class Relax_Logic(FeatureRunsMixin):
                         co_local_snapped = to_edit @ hit_co
                     else:
                         co_world_q = M @ co
+                        if not source_xforms_sorted:
+                            source_xforms.sort(key=lambda src: bounds_distance(src[5], co_world_q))
+                            source_xforms_sorted = True
                         best_hit = None
                         best_dist = inf
-                        for src_obj, to_src, src_to_world, world_tree in source_xforms:
+                        best_i = 0
+                        # Once a source hits, only search other sources if its nearest point is closer
+                        for i, (src_obj, to_src, src_to_world, world_tree, local_scale, src_bounds) in enumerate(source_xforms):
+                            if best_hit is not None and bounds_distance(src_bounds, co_world_q) > best_dist:
+                                continue  # nothing on it can be closer, and querying would build its BVH
                             if world_tree is not None:
-                                # Non-uniform scale: query in world space, where the answer is the real nearest
-                                hit_world, _n, _i, _d = world_tree.find_nearest(co_world_q)
+                                # Non-uniform scale: query in world space!
+                                hit_world, _n, _i, _d = world_tree.find_nearest(co_world_q) if best_hit is None else world_tree.find_nearest(co_world_q, best_dist)
                                 if hit_world is None: continue
                             else:
-                                ok, hit_co, _n, _i = source_closest_point_on_mesh(src_obj, to_src @ co)
+                                if best_hit is None:
+                                    ok, hit_co, _n, _i = source_closest_point_on_mesh(src_obj, to_src @ co)
+                                else:
+                                    ok, hit_co, _n, _i = source_closest_point_on_mesh(src_obj, to_src @ co, distance=best_dist * local_scale)
                                 if not ok: continue
                                 hit_world = src_to_world @ hit_co
                             if clip_active:
@@ -2083,7 +2102,10 @@ class Relax_Logic(FeatureRunsMixin):
                                     continue
                             dist = (hit_world - co_world_q).length
                             if dist < best_dist:
-                                best_hit, best_dist = hit_world, dist
+                                best_hit, best_dist, best_i = hit_world, dist, i
+                        if best_i:
+                            # Neighboring verts are usually on the same source so search it first next time
+                            source_xforms.insert(0, source_xforms.pop(best_i))
                         co_world_snapped = best_hit
 
                         # Reproject-shape fallback: when no external source exists but the caller

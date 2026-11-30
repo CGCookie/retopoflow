@@ -21,7 +21,6 @@ Created by Jonathan Denning, Jonathan Lampel
 
 import bpy
 
-import time
 import math
 from typing import Callable, TypeAlias, cast
 from collections.abc import Sequence, Iterable
@@ -317,21 +316,31 @@ def has_faces(context, obj):
 GeometryQueryResult : TypeAlias = tuple[bool, Vector, Vector, int]
 GEOMETRY_QUERY_MISS : GeometryQueryResult = (False, Vector(), Vector(), -1) # (hit, location, normal, face index)
 
+# Names of sources whose BVH Blender has built (as far as we know) so warmups can skip them.
+# Blender keeps the BVH on the evaluated mesh, which only rebuilds when the source's geometry changes.
+source_bvh_built : set[str] = set()
+
 def source_ray_cast(obj : BObject, *args : ..., **kwargs : ...) -> GeometryQueryResult:
     ''' obj.ray_cast, treating a source with no evaluated mesh as a miss. '''
     try:
-        return cast(GeometryQueryResult, obj.ray_cast(*args, **kwargs))
+        result = cast(GeometryQueryResult, obj.ray_cast(*args, **kwargs))
     except RuntimeError:
         has_faces_cache.pop(obj.name, None)  # stale: re-test faces on the next pass
         return GEOMETRY_QUERY_MISS
+    # A miss may have been rejected by the bounding box before the BVH was built, but a hit needed it
+    if result[0]: source_bvh_built.add(obj.name)
+    return result
 
 def source_closest_point_on_mesh(obj : BObject, *args : ..., **kwargs : ...) -> GeometryQueryResult:
-    ''' obj.closest_point_on_mesh, treating a source with no evaluated mesh as a miss. '''
+    ''' obj.closest_point_on_mesh, treating a source with no evaluated mesh as a miss.
+    This builds obj's BVH even when nothing is within `distance`, so check source_world_bounds first. '''
     try:
-        return cast(GeometryQueryResult, obj.closest_point_on_mesh(*args, **kwargs))
+        result = cast(GeometryQueryResult, obj.closest_point_on_mesh(*args, **kwargs))
     except RuntimeError:
         has_faces_cache.pop(obj.name, None)  # stale: re-test faces on the next pass
         return GEOMETRY_QUERY_MISS
+    source_bvh_built.add(obj.name)
+    return result
 
 def has_nonuniform_scale(matrix_world : Matrix) -> bool:
     UNIFORM_SCALE_TOLERANCE = 1e-4
@@ -352,10 +361,57 @@ source_world_bvh_cache : dict[str, tuple[Matrix, int, BVHTree]] = {}
 def clear_source_world_bvh_cache():
     source_world_bvh_cache.clear()
 
+# name -> (matrix_world, world-space AABB as (min x, min y, min z, max x, max y, max z))
+source_world_bounds_cache : dict[str, tuple[Matrix, tuple[float, float, float, float, float, float]]] = {}
+
+def clear_source_bounds_caches():
+    ''' Forget source bounds and which BVHs are built. Sources may have changed while RF was not running. '''
+    source_world_bounds_cache.clear()
+    source_bvh_built.clear()
+
 def invalidate_source_caches(obj_name : str):
     ''' Drop what this module cached about one object after its geometry changed. '''
     has_faces_cache.pop(obj_name, None)
     source_world_bvh_cache.pop(obj_name, None)
+    source_world_bounds_cache.pop(obj_name, None)
+    source_bvh_built.discard(obj_name)
+
+def source_world_bounds(obj : BObject, M : Matrix) -> tuple[float, float, float, float, float, float]:
+    ''' World-space AABB around obj's bounding box, which encloses its evaluated geometry.
+    Reading it never builds the BVH, so it can rule a source out before any query touches it. '''
+    cached = source_world_bounds_cache.get(obj.name)
+    if cached and cached[0] == M: return cached[1]
+    corners = [M @ Vector(c) for c in obj.bound_box]
+    bounds = (
+        min(c.x for c in corners), min(c.y for c in corners), min(c.z for c in corners),
+        max(c.x for c in corners), max(c.y for c in corners), max(c.z for c in corners),
+    )
+    source_world_bounds_cache[obj.name] = (M.copy(), bounds)
+    return bounds
+
+def bounds_distance(bounds : tuple[float, float, float, float, float, float], point : Vector | Sequence[float]) -> float:
+    ''' Distance from point to the AABB, 0 inside. Nothing inside the box can be closer than this. '''
+    x, y, z = point[0], point[1], point[2]
+    x0, y0, z0, x1, y1, z1 = bounds
+    dx = x0 - x if x < x0 else (x - x1 if x > x1 else 0.0)
+    dy = y0 - y if y < y0 else (y - y1 if y > y1 else 0.0)
+    dz = z0 - z if z < z0 else (z - z1 if z > z1 else 0.0)
+    return math.sqrt(dx*dx + dy*dy + dz*dz)
+
+def ray_bounds_distance(bounds : tuple[float, float, float, float, float, float], origin : Vector | Sequence[float], direction : Vector | Sequence[float]) -> float | None:
+    ''' Distance along the ray to where it enters the AABB (0 if it starts inside), or None if it misses. '''
+    t_near, t_far = 0.0, math.inf
+    for axis in range(3):
+        o, d = origin[axis], direction[axis]
+        lo, hi = bounds[axis], bounds[axis + 3]
+        if abs(d) < 1e-12:
+            if o < lo or o > hi: return None
+            continue
+        t0, t1 = (lo - o) / d, (hi - o) / d
+        if t0 > t1: t0, t1 = t1, t0
+        t_near, t_far = max(t_near, t0), min(t_far, t1)
+        if t_near > t_far: return None
+    return t_near
 
 # Which source the user is currently working on
 _snapped_source : tuple[str, bool] = ('', False)   # (name, carries unapplied non-uniform scale)
@@ -368,6 +424,19 @@ def nonuniformly_scaled_snap_source() -> 'str | None':
     '''Name of the source last snapped to when it carries unapplied non-uniform scale.'''
     name, scaled = _snapped_source
     return name if scaled else None
+
+def sources_nearest_first(sources : Iterable, point_world : Vector | Sequence[float]) -> 'list[tuple[float, BObject | tuple]]':
+    ''' (bounds distance, source) pairs for `sources` (objects, or tuples whose first two items are the object and its
+    matrix_world), sorted by distance from point_world to each source's bounding box, the last snapped source first when tied. '''
+    # Nothing on a source can be closer than its bounds distance, so a nearest search can stop at the first one past its best hit.
+    # That keeps far sources from ever being queried, thus skipping the need to build their BVH.
+    name = _snapped_source[0]
+    ordered = []
+    for src in sources:
+        obj, M = (src[0], src[1]) if isinstance(src, tuple) else (src, src.matrix_world)
+        ordered.append((bounds_distance(source_world_bounds(obj, M), point_world), obj.name != name, len(ordered), src))
+    ordered.sort()
+    return [(dist, src) for (dist, _, _, src) in ordered]
 
 def source_world_bvh(context:Context, obj:BObject, M:Matrix) -> 'BVHTree | None':
     '''BVH over obj's evaluated mesh baked into world space, cached until its matrix or mesh changes.'''
@@ -399,13 +468,15 @@ def source_world_bvh(context:Context, obj:BObject, M:Matrix) -> 'BVHTree | None'
     source_world_bvh_cache[obj.name] = (M.copy(), sig, tree)
     return tree
 
-def source_nearest_point_normal(context:Context, obj:BObject, M:Matrix, Mi:Matrix, point_world:Vector, *, nonuniform:'bool | None'=None, need_normal:bool=True) -> 'tuple[Vector, Vector | None] | None':
-    ''' World-space closest point on obj and its world normal. '''
+def source_nearest_point_normal(context:Context, obj:BObject, M:Matrix, Mi:Matrix, point_world:Vector, *, nonuniform:'bool | None'=None, need_normal:bool=True, max_distance:'float | None'=None) -> 'tuple[Vector, Vector | None] | None':
+    ''' World-space closest point on obj and its world normal. `max_distance` (world) lets the BVH skip anything farther away.
+    A point beyond it may still come back, so callers should have their own distance check. '''
     if nonuniform is None: nonuniform = has_nonuniform_scale(M)
     if nonuniform:
         tree = source_world_bvh(context, obj, M)
         if tree is not None:
-            co_world, no_world, _idx, _dist = tree.find_nearest(Vector((point_world[0], point_world[1], point_world[2])))
+            pt = Vector((point_world[0], point_world[1], point_world[2]))
+            co_world, no_world, _idx, _dist = tree.find_nearest(pt) if max_distance is None else tree.find_nearest(pt, max_distance)
             if co_world is None: return None
             return (co_world, no_world)
         # No evaluated mesh to build from: fall through to the local query rather than losing the source.
@@ -414,7 +485,13 @@ def source_nearest_point_normal(context:Context, obj:BObject, M:Matrix, Mi:Matri
         # That frees a tree we will not use again, and keeps the cache honest for the status bar warning.
         del source_world_bvh_cache[obj.name]
     point_local = Mi @ Vector((point_world[0], point_world[1], point_world[2], 1.0))
-    result, co, normal, _idx = source_closest_point_on_mesh(obj, point_local.xyz)
+    if max_distance is None:
+        result, co, normal, _idx = source_closest_point_on_mesh(obj, point_local.xyz)
+    else:
+        # The Frobenius norm of Mi bounds how far a world distance can stretch in local space, regardless of scale or shear
+        Mi3 = Mi.to_3x3()
+        local_distance = max_distance * math.sqrt(Mi3[0].length_squared + Mi3[1].length_squared + Mi3[2].length_squared)
+        result, co, normal, _idx = source_closest_point_on_mesh(obj, point_local.xyz, distance=local_distance)
     if not result: return None
     co_world = (M @ Vector((co[0], co[1], co[2], 1.0))).xyz
     if not need_normal: return (co_world, None)
@@ -445,18 +522,6 @@ def iter_all_valid_sources(context:Context) -> Iterable[BObject]:
         for obj in context.view_layer.objects
         if is_valid_source(context, obj)
     )
-
-# Note: the initial call to obj.ray_cast can take a noticeable moment if obj is really big (>1m triangles)
-# while the BVH is built.  Every subsequent call to obj.ray_cast is very fast due to BVH being cached.
-# This function forces Blender to generate BVHs for all source objects, so we can control when they are built.
-def prep_raycast_valid_sources(context):
-    print(f'CACHING BVHS FOR ALL SOURCE OBJECTS')
-    start = time.time()
-    clear_has_faces_cache()          # sources may have changed while RF was not running
-    clear_source_world_bvh_cache()   # ... including their transforms
-    for obj in iter_all_valid_sources(context):
-        source_ray_cast(obj, Vector((0,0,0)), Vector((1,0,0)))
-    print(f'  {time.time() - start:0.2f}secs')
 
 CLIP_MAX_SKIPS = 16    # max out-of-clip-region hits to punch through before giving up
 CLIP_SKIP_NUDGE = 1e-4 # world-space distance to advance the ray origin past a rejected hit
@@ -825,10 +890,14 @@ def nearest_point_valid_sources(
     if sources is None:
         sources = [source_xform_tuple(obj) for obj in iter_all_valid_sources(context)]
 
-    for src in sources:
+    for bounds_dist, src in sources_nearest_first(sources, point_world):
+        if bounds_dist > best_dist: break
         obj, M, Mi = src[0], src[1], src[2]
         nonuniform = src[4] if len(src) > 4 else None # Index 4 is the non-uniform-scale flag
-        found = source_nearest_point_normal(context, obj, M, Mi, point_world, nonuniform=nonuniform, need_normal=False)
+        found = source_nearest_point_normal(
+            context, obj, M, Mi, point_world, nonuniform=nonuniform, need_normal=False,
+            max_distance=(best_dist if best_hit is not None else None),
+        )
         if not found:
             continue
         co_world = found[0]
@@ -860,10 +929,11 @@ def nearest_normal_valid_sources(context, point_world, *, world=True):
     best_obj = None
     best_dist = float('inf')
     # print(f'RAY {ray_world}')
-    for obj in iter_all_valid_sources(context):
+    for bounds_dist, obj in sources_nearest_first(iter_all_valid_sources(context), point_world):
+        if bounds_dist > best_dist: break
         M = obj.matrix_world
         Mi = M.inverted_safe()
-        found = source_nearest_point_normal(context, obj, M, Mi, point_world)
+        found = source_nearest_point_normal(context, obj, M, Mi, point_world, max_distance=(best_dist if best_obj else None))
         if not found: continue
         co_world, no_world = found
         dist = distance_between_locations(point_world, co_world)
@@ -900,10 +970,11 @@ def nearest_point_normal_valid_sources(
     best_no_world = None
     best_obj = None
     best_dist = float('inf')
-    for obj in iter_all_valid_sources(context):
+    for bounds_dist, obj in sources_nearest_first(iter_all_valid_sources(context), point_world):
+        if bounds_dist > best_dist: break
         M = obj.matrix_world
         Mi = M.inverted_safe()
-        found = source_nearest_point_normal(context, obj, M, Mi, point_world)
+        found = source_nearest_point_normal(context, obj, M, Mi, point_world, max_distance=(best_dist if best_obj else None))
         if not found: continue
         co_world, no_world = found
         if respect_clip_planes and not is_point_in_clip_region(context, co_world):
@@ -1008,9 +1079,13 @@ class FindNearest:
         self.normal_local   = None
 
         # print(f'RAY {ray_world}')
-        for obj in iter_all_valid_sources(context):
+        for bounds_dist, obj in sources_nearest_first(iter_all_valid_sources(context), self.from_point_world):
+            if bounds_dist > self.distance_world: break
             M = obj.matrix_world
-            found = source_nearest_point_normal(context, obj, M, M.inverted_safe(), self.from_point_world)
+            found = source_nearest_point_normal(
+                context, obj, M, M.inverted_safe(), self.from_point_world,
+                max_distance=(self.distance_world if self.object else None),
+            )
             if not found: continue
             co_world, no_world = found
             dist = distance_between_locations(self.from_point_world, co_world)

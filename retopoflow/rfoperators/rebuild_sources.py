@@ -22,7 +22,7 @@ Created by Jonathan Denning, Jonathan Lampel
 import bpy
 
 from ..common.operator import RFRegisterClass
-from ..common.accel import SourceCache, SourceMeshCache
+from ..common.accel import SourceCache, SourceMeshCache, SourceBVHWarmup
 
 
 class RFOperator_RebuildSourceCache(RFRegisterClass, bpy.types.Operator):
@@ -57,6 +57,17 @@ class RFOperator_CancelSourceCacheRebuild(RFRegisterClass, bpy.types.Operator):
     def execute(self, context):
         SourceCache.cancel_rebuild()
         self.rf_report({'INFO'}, 'Source feature cache rebuild cancelled')
+        return {'FINISHED'}
+
+
+class RFOperator_CancelSourceBVHWarmup(RFRegisterClass, bpy.types.Operator):
+    bl_idname = 'retopoflow.cancel_source_bvh_warmup'
+    bl_label = 'Cancel Preparing Sources'
+    bl_description = 'Stop preparing source objects for snapping. Any source not yet prepared is prepared the first time it is used instead'
+    bl_options = {'INTERNAL'}
+
+    def execute(self, context):
+        SourceBVHWarmup.cancel()
         return {'FINISHED'}
 
 

@@ -34,7 +34,7 @@ import platform
 from .rfglobals import RFGlobals
 from .common.bpy_helper import BL_EVENT_TYPES, BL_ICONS
 from .common.icons import Icon
-from .common.accel import SourceCache
+from .common.accel import SourceCache, SourceBVHWarmup
 from .common.raycast import nonuniformly_scaled_snap_source
 from ..addon_common.common.useractions import blenderop_to_kmis, kmi_to_op_properties
 from .rftool_base import RFTool_Base
@@ -395,15 +395,21 @@ def draw_rftool_statusbar(statusbar: Header, context: Context, tool: type[RFTool
     if not statusbar.layout: return
     layout: UILayout = statusbar.layout
 
-    # Cache build progress gets exclusive use of the status bar while rebuilding
-    if SourceCache.building and hasattr(layout, 'progress'):
+    # Cache build progress gets exclusive use of the status bar while rebuilding.
+    # Source BVHs come first since they are built right on enter, before the feature cache gets going.
+    if (SourceBVHWarmup.building or SourceCache.building) and hasattr(layout, 'progress'):
         layout.separator_spacer()
         row = layout.row(align=True)
         row.separator_spacer()
         prog = row.row(align=True)
-        prog.scale_x = 1.8
-        prog.progress(factor=SourceCache.progress, text=f'Source Cache {SourceCache.progress * 100:.0f}%', type='BAR')
-        prog.operator('retopoflow.cancel_source_cache_rebuild', text='', icon='X')
+        bar = prog.row(align=True)
+        bar.scale_x = 1.8  # widen only the bar, not the cancel button
+        if SourceBVHWarmup.building:
+            bar.progress(factor=SourceBVHWarmup.progress, text=f'Preparing Sources {SourceBVHWarmup.progress * 100:.0f}%', type='BAR')
+            prog.operator('retopoflow.cancel_source_bvh_warmup', text='', icon='X')
+        else:
+            bar.progress(factor=SourceCache.progress, text=f'Source Cache {SourceCache.progress * 100:.0f}%', type='BAR')
+            prog.operator('retopoflow.cancel_source_cache_rebuild', text='', icon='X')
         row.separator_spacer()
         layout.separator_spacer()
         return

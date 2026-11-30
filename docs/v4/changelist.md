@@ -2,6 +2,9 @@
 
 This document contains details about what has changed in Retopoflow in version 4.
 
+### 4.2.3
+- Source BVH is now cached when entering Retopoflow instead of on the first stroke
+
 ### 4.2.2
 
 - Added an option to hide component count overlays in the viewport

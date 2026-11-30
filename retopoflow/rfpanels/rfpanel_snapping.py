@@ -52,19 +52,28 @@ def draw_source_cache_controls(context, layout):
     if not panel:
         header.operator('retopoflow.rebuild_source_cache', text='', icon='FILE_REFRESH')
         header.separator()
-    if panel:
-        panel.prop(snapping, 'source_feature_auto_rebuild', text='Auto Rebuild')
-        # panel.prop(snapping, 'source_feature_batch_power', text='Chunk Size')
-        # row = panel.row()
+        return
+
+    bvh_header, bvh_panel = panel.panel(idname='RF_source_cache_bvh', default_closed=False)
+    bvh_header.label(text='BVH')
+    if bvh_panel:
+        bvh_panel.prop(snapping, 'source_bvh_build_on_enter', text='Build on Enter')
+
+    feat_header, feat_panel = panel.panel(idname='RF_source_cache_features', default_closed=False)
+    feat_header.label(text='Features')
+    if feat_panel:
+        feat_panel.prop(snapping, 'source_feature_auto_rebuild', text='Auto Rebuild')
+        # feat_panel.prop(snapping, 'source_feature_batch_power', text='Chunk Size')
+        # row = feat_panel.row()
         # row.alignment = 'RIGHT'
         # power = int(getattr(snapping, 'source_feature_batch_power', 3))
         # row.label(text=f'{12 ** power:,} verts per frame')
 
-        panel.separator()
-        draw_source_build_button(panel, all_names)
+        feat_panel.separator()
+        draw_source_build_button(feat_panel, all_names)
 
         if all_names:
-            col = panel.column(align=True)
+            col = feat_panel.column(align=True)
             col.separator(type='LINE')
             col.separator()
             for obj_name in all_names:
@@ -88,7 +97,7 @@ def draw_source_cache_controls(context, layout):
             col.separator()
 
 
-def draw_hard_surface_snapping(layout, context, props, guide_loops:bool=False, show_cache_controls:bool=False):
+def draw_hard_surface_snapping(layout, context, props, guide_loops:bool=False):
     col = layout.column()
     row = col.row(align=True, heading='Angles')
     row.prop(props, 'source_edge_angle_enabled', text='')
@@ -122,8 +131,6 @@ def draw_hard_surface_snapping(layout, context, props, guide_loops:bool=False, s
     col2.prop(props, 'source_edge_stickiness', text='Stickiness', slider=True)
     if guide_loops:
         col2.prop(props, 'source_edge_guide_loops', text='Guide Loops', slider=True)
-    if not show_cache_controls: return # For displaying in redo panel for general tools that don't use the cache
-    draw_source_cache_controls(context, layout)
 
 
 NATIVE_TRANSFORM_INFO = (
@@ -205,7 +212,9 @@ def draw_snapping_options(context, layout, *, guide_loops: bool = False):
         row.label(text='Enabling in heavy scenes is very slow', icon='ERROR')
         feat_panel.use_property_split = True
         feat_panel.use_property_decorate = False
-        draw_hard_surface_snapping(feat_panel, context, props, guide_loops, show_cache_controls=True)
+        draw_hard_surface_snapping(feat_panel, context, props, guide_loops)
+
+    draw_source_cache_controls(context, layout)
 
 
 def draw_snapping_panel(context, layout, *, idname: str, guide_loops: bool = False):

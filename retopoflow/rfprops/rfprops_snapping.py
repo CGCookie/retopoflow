@@ -86,6 +86,21 @@ class RFProps_Snapping(bpy.types.PropertyGroup):
     )
 
 
+    """ Source BVH """
+    source_bvh_build_on_enter: bpy.props.EnumProperty(
+        name='Build on Enter',
+        description=(
+            'Which sources get their snapping BVH built when Retopoflow starts rather than as needed. '
+        ),
+        items=[
+            ('ALL',      'All',         'Build every source when RetopoFlow starts'),
+            ('VIEWPORT', 'In Viewport', 'Build the sources that are in view when RetopoFlow starts'),
+            ('NONE',     'None',        'Build each source only when it is first needed'),
+        ],
+        default='NONE',
+    )
+
+
     """ Feature Detection """
     source_feature_auto_rebuild: bpy.props.BoolProperty(
         name='Auto Rebuild',
