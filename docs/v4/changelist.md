@@ -3,9 +3,12 @@
 This document contains details about what has changed in Retopoflow in version 4.
 
 ### 4.2.3
+
+- Added Bevel Weight to Tweak and Relax masking options
 - Sources can now be cached when entering Retopoflow instead of on the first stroke
 - Source caching was sped up a bit
 - Fixed issue with the Tweak Brush in large scenes with a close near clip plane
+- Fixed issue with snapping when an object is close behind in perspective view
 
 ### 4.2.2
 
