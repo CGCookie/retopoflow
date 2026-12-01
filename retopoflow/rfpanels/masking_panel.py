@@ -27,7 +27,7 @@ from ..common.interface import draw_expandable_enum
 MASKING_PROP_NAMES = (
     'mask_boundary',
     'mask_angle', 'mask_angle_threshold',
-    'mask_seams', 'mask_sharps', 'mask_creases',
+    'mask_seams', 'mask_sharps', 'mask_creases', 'mask_bevel_weights',
     'include_corners', 'include_pinned',
 )
 
@@ -50,6 +50,7 @@ def draw_pinning_options(context, layout):
     row.enabled = props.mask_angle != 'INCLUDE'
     row.prop(props, 'mask_angle_threshold', text='Threshold')
     draw_expandable_enum(context, layout, props, 'mask_creases', text='Creases')
+    draw_expandable_enum(context, layout, props, 'mask_bevel_weights', text='Bevels')
     draw_expandable_enum(context, layout, props, 'mask_seams', text='Seams')
     draw_expandable_enum(context, layout, props, 'mask_sharps', text='Sharps')
 

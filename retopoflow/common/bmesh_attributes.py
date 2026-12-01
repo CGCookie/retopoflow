@@ -32,6 +32,7 @@ class BMMarking(IntEnum):
     seam = auto()
     sharp = auto()
     crease = auto()
+    bevel_weight = auto()
 
 def is_bmedge_edgemark(bm:BMesh, bme:BMEdge, mark:BMMarking):
     match mark:
@@ -41,6 +42,10 @@ def is_bmedge_edgemark(bm:BMesh, bme:BMEdge, mark:BMMarking):
             return not getattr(bme, 'smooth')
         case BMMarking.crease:
             layer = bm.edges.layers.float.get('crease_edge')
+            if not layer: return False
+            return bme[layer]
+        case BMMarking.bevel_weight:
+            layer = bm.edges.layers.float.get('bevel_weight_edge')
             if not layer: return False
             return bme[layer]
     return False
@@ -53,6 +58,10 @@ def is_bmvert_on_edgemark(bm:BMesh, bmv:BMVert, mark:BMMarking) -> bool:
             return not all( getattr(bme, 'smooth') for bme in bmv.link_edges )
         case BMMarking.crease:
             layer = bm.edges.layers.float.get('crease_edge')
+            if not layer: return False
+            return any( bme[layer] for bme in bmv.link_edges )
+        case BMMarking.bevel_weight:
+            layer = bm.edges.layers.float.get('bevel_weight_edge')
             if not layer: return False
             return any( bme[layer] for bme in bmv.link_edges )
     return False

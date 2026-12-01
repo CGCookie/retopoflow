@@ -269,6 +269,16 @@ class RFOperator_RelaxSelected(RFRegisterClass, bpy.types.Operator):
         ],
         default='INCLUDE',
     )
+    mask_bevel_weights: EnumProperty(
+        name='Bevels',
+        description='How to handle edges with a bevel weight',
+        items=[
+            ('INCLUDE', 'Include', 'Relax vertices regardless of being along an edge with a bevel weight',  'SELECT_EXTEND',     2),
+            ('SLIDE',   'Slide',   'Relax vertices along edges with a bevel weight by sliding along them', 'SNAP_MIDPOINT',     1),
+            ('EXCLUDE', 'Exclude', 'Do not relax vertices along edges with a bevel weight',                'SELECT_DIFFERENCE', 0),
+        ],
+        default='INCLUDE',
+    )
     mask_angle: EnumProperty(
         name='Sharp Angles',
         description='How to handle vertices on edges whose adjacent faces exceed the angle threshold',
@@ -373,6 +383,7 @@ class RFOperator_RelaxSelected(RFRegisterClass, bpy.types.Operator):
             mask_panel.prop(self, 'mask_seams',     text='Seams')
             mask_panel.prop(self, 'mask_sharps',    text='Sharps')
             mask_panel.prop(self, 'mask_creases',   text='Creases')
+            mask_panel.prop(self, 'mask_bevel_weights', text='Bevel Weights')
             mask_panel.row(heading='Include').prop(self, 'include_corners', text='Corners')
             if RF_Prefs.get_prefs(context).setup_pinning:
                 mask_panel.prop(self, 'include_pinned', text='Pinned')

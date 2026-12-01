@@ -459,6 +459,7 @@ class EdgeMarkAccel:
         slide_creases    : bool = False,
         slide_sharps     : bool = False,
         slide_seams      : bool = False,
+        slide_bevel_weights : bool = False,
     ) -> 'tuple':
 
         # Each element unpacks as (verts, accel)
@@ -468,12 +469,14 @@ class EdgeMarkAccel:
 
         # Fetch the layer here and skip the scan if it is absent
         crease_layer = bm.edges.layers.float.get('crease_edge') if slide_creases else None
+        bevel_layer  = bm.edges.layers.float.get('bevel_weight_edge') if slide_bevel_weights else None
 
         return (
             pack([bme for bme in bm.edges if is_bmedge_boundary(bme, mirror, mirror_threshold, mirror_clip)] if slide_boundary else []),
             pack([bme for bme in bm.edges if bme[crease_layer]] if crease_layer else []),
             pack([bme for bme in bm.edges if not bme.smooth]    if slide_sharps else []),
             pack([bme for bme in bm.edges if bme.seam]          if slide_seams  else []),
+            pack([bme for bme in bm.edges if bme[bevel_layer]]  if bevel_layer  else []),
         )
 
 

@@ -281,6 +281,16 @@ class RFProps_Scene(bpy.types.PropertyGroup):
         ],
         default='INCLUDE',
     )
+    mask_bevel_weights: bpy.props.EnumProperty(
+        name='Mask Bevel Weights',
+        description='How to handle edges with a bevel weight',
+        items=[
+            ('INCLUDE', 'Include', 'Relax vertices regardless of being along an edge with a bevel weight', 'SELECT_EXTEND', 2),
+            ('SLIDE',   'Slide',   'Relax vertices along an edge with a bevel weight, but move them by sliding along it', 'SNAP_MIDPOINT', 1),
+            ('EXCLUDE', 'Exclude', 'Do not relax vertices along an edge with a bevel weight', 'SELECT_DIFFERENCE', 0),
+        ],
+        default='INCLUDE',
+    )
     mask_sharps: bpy.props.EnumProperty(
         name='Mask Sharps',
         description='How to handle edges marked as sharp',

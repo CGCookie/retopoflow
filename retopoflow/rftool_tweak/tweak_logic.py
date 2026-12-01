@@ -75,6 +75,8 @@ class Tweak_Logic(SourceSnapMixin):
     sharp_accel : EdgeMarkAccel
     seam_verts : set[BMVert]
     seam_accel : EdgeMarkAccel
+    bevel_verts : set[BMVert]
+    bevel_accel : EdgeMarkAccel
     angle_verts : set[BMVert]
     angle_edges : set[BMEdge]
     angle_accel : EdgeMarkAccel
@@ -135,17 +137,19 @@ class Tweak_Logic(SourceSnapMixin):
 
         self.mirror, self.mirror_threshold, self.mirror_clip = mirror_settings(context)
 
-        boundary, crease, sharp, seam = EdgeMarkAccel.build_all(
+        boundary, crease, sharp, seam, bevel = EdgeMarkAccel.build_all(
             self.bm, self.mirror, self.mirror_threshold, self.mirror_clip,
             slide_boundary = self.mask_opt('boundary') == 'SLIDE',
             slide_creases  = self.mask_opt('creases')  == 'SLIDE',
             slide_sharps   = self.mask_opt('sharps')   == 'SLIDE',
             slide_seams    = self.mask_opt('seams')    == 'SLIDE',
+            slide_bevel_weights = self.mask_opt('bevel_weights') == 'SLIDE',
         )
         self.boundary_verts, self.boundary_accel = boundary
         self.crease_verts,   self.crease_accel   = crease
         self.sharp_verts,    self.sharp_accel    = sharp
         self.seam_verts,     self.seam_accel     = seam
+        self.bevel_verts,    self.bevel_accel    = bevel
 
         # Angle mask, mirrors Relax logic setup
         self.angle_verts : set[BMVert] = set()
@@ -294,6 +298,8 @@ class Tweak_Logic(SourceSnapMixin):
                 )]
             if self.bm.edges.layers.float.get('crease_edge'):
                 self.verts_filtered = [ bmv for bmv in self.verts_filtered if not is_bmvert_on_edgemark(self.bm, bmv, BMMarking.crease) ]
+        if self.mask_opt('bevel_weights') == 'EXCLUDE' and self.bm.edges.layers.float.get('bevel_weight_edge'):
+            self.verts_filtered = [ bmv for bmv in self.verts_filtered if not is_bmvert_on_edgemark(self.bm, bmv, BMMarking.bevel_weight) ]
         # Tier 5: iterate link_edges with any()/all()
         # has_any_seam/has_any_sharp are only True when their mask is EXCLUDE
         if self.has_any_seam:
@@ -303,7 +309,7 @@ class Tweak_Logic(SourceSnapMixin):
         if self.mask_opt('angle') == 'EXCLUDE' and self.angle_verts:
             self.verts_filtered = [ bmv for bmv in self.verts_filtered if bmv not in self.angle_verts ]
         # Tier 6: iterate link_edges calling a function per edge
-        # seam_verts/sharp_verts/crease_verts are pre-built by build_all so the truthiness check is free.
+        # seam_verts/sharp_verts/crease_verts/bevel_verts are pre-built by build_all so the truthiness check is free.
         if self.mask_opt('seams') == 'SLIDE' and self.seam_verts:
             self.verts_filtered = [
                 bmv for bmv in self.verts_filtered
@@ -318,6 +324,11 @@ class Tweak_Logic(SourceSnapMixin):
             self.verts_filtered = [
                 bmv for bmv in self.verts_filtered
                 if not sum(is_bmedge_edgemark(self.bm, bme, BMMarking.crease) for bme in bmv.link_edges) > 2
+            ]
+        if self.mask_opt('bevel_weights') == 'SLIDE' and self.bevel_verts:
+            self.verts_filtered = [
+                bmv for bmv in self.verts_filtered
+                if not sum(is_bmedge_edgemark(self.bm, bme, BMMarking.bevel_weight) for bme in bmv.link_edges) > 2
             ]
         if self.mask_opt('angle') == 'SLIDE' and self.angle_verts:
             self.verts_filtered = [
@@ -665,6 +676,8 @@ class Tweak_Logic(SourceSnapMixin):
                 return True
             if self.bm.edges.layers.float.get('crease_edge') and is_bmvert_on_edgemark(self.bm, bmv, BMMarking.crease):
                 return True
+        if self.mask_opt('bevel_weights') == 'EXCLUDE' and is_bmvert_on_edgemark(self.bm, bmv, BMMarking.bevel_weight):
+            return True
         if self.mask_opt('seams') == 'EXCLUDE' and self.has_any_seam and is_bmvert_on_edgemark(self.bm, bmv, BMMarking.seam):
             return True
         if self.mask_opt('sharps') == 'EXCLUDE' and self.has_any_sharp and is_bmvert_on_edgemark(self.bm, bmv, BMMarking.sharp):
@@ -682,6 +695,9 @@ class Tweak_Logic(SourceSnapMixin):
                 return True
         if self.mask_opt('creases') == 'SLIDE' and self.crease_verts and bmv in self.crease_verts:
             if sum(is_bmedge_edgemark(self.bm, bme, BMMarking.crease) for bme in bmv.link_edges) > 2:
+                return True
+        if self.mask_opt('bevel_weights') == 'SLIDE' and self.bevel_verts and bmv in self.bevel_verts:
+            if sum(is_bmedge_edgemark(self.bm, bme, BMMarking.bevel_weight) for bme in bmv.link_edges) > 2:
                 return True
         if self.mask_opt('angle') == 'SLIDE' and self.angle_verts and bmv in self.angle_verts:
             if sum(bme in self.angle_edges for bme in bmv.link_edges) > 2:
@@ -708,6 +724,11 @@ class Tweak_Logic(SourceSnapMixin):
         if self.mask_opt('creases') == 'SLIDE' and bmv in self.crease_verts:
             if self.crease_accel:
                 p = self.crease_accel.closest_point(new_co)
+                if p is not None:
+                    return p
+        if self.mask_opt('bevel_weights') == 'SLIDE' and bmv in self.bevel_verts:
+            if self.bevel_accel:
+                p = self.bevel_accel.closest_point(new_co)
                 if p is not None:
                     return p
         if self.mask_opt('angle') == 'SLIDE' and bmv in self.angle_verts:
@@ -943,6 +964,10 @@ class Tweak_Logic(SourceSnapMixin):
                 if self.mask_opt('creases') == 'SLIDE' and bmv in self.crease_verts:
                     if self.crease_accel:
                         p = self.crease_accel.closest_point(new_co)
+                        if p is not None: new_co = p
+                if self.mask_opt('bevel_weights') == 'SLIDE' and bmv in self.bevel_verts:
+                    if self.bevel_accel:
+                        p = self.bevel_accel.closest_point(new_co)
                         if p is not None: new_co = p
                 if self.mask_opt('angle') == 'SLIDE' and bmv in self.angle_verts:
                     if self.angle_accel:

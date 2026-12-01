@@ -137,6 +137,8 @@ class Relax_Logic(FeatureRunsMixin):
     sharp_accel : EdgeMarkAccel
     seam_verts : set[BMVert]
     seam_accel : EdgeMarkAccel
+    bevel_verts : set[BMVert]
+    bevel_accel : EdgeMarkAccel
     angle_verts : set[BMVert]
     angle_edges : set[BMEdge]
     angle_accel : EdgeMarkAccel
@@ -234,6 +236,8 @@ class Relax_Logic(FeatureRunsMixin):
                 )]
             if self.bm.edges.layers.float.get('crease_edge'):
                 self.verts_filtered = [ bmv for bmv in self.verts_filtered if not is_bmvert_on_edgemark(self.bm, bmv, BMMarking.crease) ]
+        if self.mask_opt('bevel_weights') == 'EXCLUDE' and self.bm.edges.layers.float.get('bevel_weight_edge'):
+            self.verts_filtered = [ bmv for bmv in self.verts_filtered if not is_bmvert_on_edgemark(self.bm, bmv, BMMarking.bevel_weight) ]
         # Tier 5: iterate link_edges with any()/all()
         if self.mask_opt('seams') == 'EXCLUDE':
             if any(bme.seam for bme in self.bm.edges):
@@ -258,6 +262,11 @@ class Relax_Logic(FeatureRunsMixin):
             self.verts_filtered = [
                 bmv for bmv in self.verts_filtered
                 if not sum(is_bmedge_edgemark(self.bm, bme, BMMarking.crease) for bme in bmv.link_edges) > 2
+            ]
+        if self.mask_opt('bevel_weights') == 'SLIDE' and self.bevel_verts:
+            self.verts_filtered = [
+                bmv for bmv in self.verts_filtered
+                if not sum(is_bmedge_edgemark(self.bm, bme, BMMarking.bevel_weight) for bme in bmv.link_edges) > 2
             ]
         if self.mask_opt('angle') == 'SLIDE' and self.angle_verts:
             self.verts_filtered = [
@@ -359,17 +368,19 @@ class Relax_Logic(FeatureRunsMixin):
 
         self.mirror, self.mirror_threshold, self.mirror_clip = mirror_settings(context)
 
-        boundary, crease, sharp, seam = EdgeMarkAccel.build_all(
+        boundary, crease, sharp, seam, bevel = EdgeMarkAccel.build_all(
             self.bm, self.mirror, self.mirror_threshold, self.mirror_clip,
             slide_boundary = self.mask_opt('boundary') == 'SLIDE',
             slide_creases  = self.mask_opt('creases')  == 'SLIDE',
             slide_sharps   = self.mask_opt('sharps')   == 'SLIDE',
             slide_seams    = self.mask_opt('seams')    == 'SLIDE',
+            slide_bevel_weights = self.mask_opt('bevel_weights') == 'SLIDE',
         )
         self.boundary_verts, self.boundary_accel = boundary
         self.crease_verts,   self.crease_accel   = crease
         self.sharp_verts,    self.sharp_accel    = sharp
         self.seam_verts,     self.seam_accel     = seam
+        self.bevel_verts,    self.bevel_accel    = bevel
 
         # Angle mask computed from angles between adjacent faces, not a stored BMesh attribute
         self.angle_verts = set()
@@ -452,6 +463,8 @@ class Relax_Logic(FeatureRunsMixin):
                 )]
             if self.bm.edges.layers.float.get('crease_edge'):
                 filtered = [ bmv for bmv in filtered if not is_bmvert_on_edgemark(self.bm, bmv, BMMarking.crease) ]
+        if self.mask_opt('bevel_weights') == 'EXCLUDE' and self.bm.edges.layers.float.get('bevel_weight_edge'):
+            filtered = [ bmv for bmv in filtered if not is_bmvert_on_edgemark(self.bm, bmv, BMMarking.bevel_weight) ]
         # Tier 5
         if self.mask_opt('seams') == 'EXCLUDE':
             if any(bme.seam for bme in self.bm.edges):
@@ -468,6 +481,8 @@ class Relax_Logic(FeatureRunsMixin):
             filtered = [ bmv for bmv in filtered if not sum(is_bmedge_edgemark(self.bm, bme, BMMarking.sharp)  for bme in bmv.link_edges) > 2 ]
         if self.mask_opt('creases') == 'SLIDE' and self.crease_verts:
             filtered = [ bmv for bmv in filtered if not sum(is_bmedge_edgemark(self.bm, bme, BMMarking.crease) for bme in bmv.link_edges) > 2 ]
+        if self.mask_opt('bevel_weights') == 'SLIDE' and self.bevel_verts:
+            filtered = [ bmv for bmv in filtered if not sum(is_bmedge_edgemark(self.bm, bme, BMMarking.bevel_weight) for bme in bmv.link_edges) > 2 ]
         if self.mask_opt('angle') == 'SLIDE' and self.angle_verts:
             filtered = [ bmv for bmv in filtered if not sum(bme in self.angle_edges for bme in bmv.link_edges) > 2 ]
 
@@ -1720,6 +1735,7 @@ class Relax_Logic(FeatureRunsMixin):
                 ('boundary', self.boundary_verts, self.boundary_accel),
                 ('seams',    self.seam_verts,     self.seam_accel),
                 ('creases',  self.crease_verts,   self.crease_accel),
+                ('bevel_weights', self.bevel_verts, self.bevel_accel),
                 ('sharps',   self.sharp_verts,    self.sharp_accel),
                 ('angle',    self.angle_verts,    self.angle_accel),
             )
@@ -1793,6 +1809,7 @@ class Relax_Logic(FeatureRunsMixin):
             if relax.algorithm_equalize_faces: vert_count *= 2 # It's pretty slow
             if self.mask_opt('boundary') == 'SLIDE': vert_count *= 2 # Sliding is slow
             if self.mask_opt('creases') == 'SLIDE': vert_count *= 2
+            if self.mask_opt('bevel_weights') == 'SLIDE': vert_count *= 2
             if self.mask_opt('sharps') == 'SLIDE': vert_count *= 2
             if self.mask_opt('seams') == 'SLIDE': vert_count *= 2
             if getattr(relax, 'algorithm_slide_edges', False): vert_count *= 2
