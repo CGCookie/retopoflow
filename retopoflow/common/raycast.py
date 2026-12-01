@@ -29,11 +29,7 @@ from bpy.types import Context, Event, Scene, Region, RegionView3D
 from bpy.types import Object as BObject
 from mathutils import Vector, Matrix
 from mathutils.bvhtree import BVHTree
-from bpy_extras.view3d_utils import (
-    region_2d_to_origin_3d,
-    region_2d_to_vector_3d,
-    location_3d_to_region_2d,
-)
+from bpy_extras.view3d_utils import location_3d_to_region_2d
 
 from .maths import (
     point_to_bvec3, vector_to_bvec3, point_to_bvec4, vector_to_bvec4, direction_to_bvec3,
@@ -60,35 +56,51 @@ def distance_between_locations(a:Vector, b:Vector) -> float:
     a, b = point_to_bvec3(a), point_to_bvec3(b)
     return (a - b).length
 
+def view_ray_floats(region:Region, rv3d:RegionView3D, coord:Sequence[float]) -> tuple[tuple[float, float, float], ...] | None:
+    ''' World-space (origin, unnormalized direction, view forward) of the view ray through `coord`, as python doubles. '''
+    P, V = rv3d.window_matrix, rv3d.view_matrix
+    p00, p11, p22 = P[0][0], P[1][1], P[2][2]
+    if not p00 or not p11: return None
+    dx = 2.0 * coord[0] / region.width - 1.0
+    dy = 2.0 * coord[1] / region.height - 1.0
+    # Rows of the view rotation. The view matrix is rigid, so the inverse rotation is the transpose.
+    r0, r1, r2 = V[0], V[1], V[2]
+    def to_world(x, y, z):
+        return (r0[0]*x + r1[0]*y + r2[0]*z, r0[1]*x + r1[1]*y + r2[1]*z, r0[2]*x + r1[2]*y + r2[2]*z)
+    eye = to_world(-r0[3], -r1[3], -r2[3])
+    forward = (-r2[0], -r2[1], -r2[2])
+    if rv3d.is_perspective:
+        # NDC xy = (P00 x + P02 z + P03) / -z, so the view-space point through the pixel at z = -1 is:
+        d = to_world((dx + P[0][2] - P[0][3]) / p00, (dy + P[1][2] - P[1][3]) / p11, -1.0)
+        return eye, d, forward
+    # Ortho rays run along the view axis and start on the near clip plane (NDC z = -1)
+    if not p22: return None
+    z = (-1.0 - P[2][3]) / p22
+    o = to_world((dx - P[0][3] - P[0][2]*z) / p00, (dy - P[1][3] - P[1][2]*z) / p11, z)
+    return (o[0] + eye[0], o[1] + eye[1], o[2] + eye[2]), forward, forward
+
+def view_ray(region:Region, rv3d:RegionView3D, coord:Sequence[float]) -> tuple[Vector, Vector] | None:
+    '''
+    World-space origin and unit direction of the view ray through region pixel `coord`.
+    Use instead of bpy_extras region_2d_to_origin_3d / region_2d_to_vector_3d, which can be off by
+    up to a few pixels at small clip starts in large scenes (#1803).
+    '''
+    ray = view_ray_floats(region, rv3d, coord)
+    if not ray: return None
+    o, d, _ = ray
+    length = math.sqrt(d[0]*d[0] + d[1]*d[1] + d[2]*d[2])
+    if not length: return None
+    return Vector(o), Vector((d[0]/length, d[1]/length, d[2]/length))
+
 def region_2d_to_location_3d_stable(region, rv3d, coord, depth_location) -> Vector | None:
     '''
-    Safer replacement for bpy_extras.view3d_utils.region_2d_to_location_3d.
-
-    In orthographic views, Blender's version builds the ray from an origin at the far clip plane
-    and re-derives the ray direction by float32 subtraction of two such points. At large clip ranges
-    the floating point error results in huge jumps.
-
-    This version is the same math, computed in python doubles from a mid-clip-volume origin instead.
+    Point under `coord` on the plane through depth_location that faces the view.
+    Use instead of bpy_extras region_2d_to_location_3d, which jumps in ortho views with large clip ranges
+    and loses precision at small perspective clip starts.
     '''
-    persinv = rv3d.perspective_matrix.inverted()
-    dx = (2.0 * coord[0] / region.width) - 1.0
-    dy = (2.0 * coord[1] / region.height) - 1.0
-    # unproject NDC (dx, dy, 0): a scene-scale point on the pixel ray
-    qx = persinv[0][0]*dx + persinv[0][1]*dy + persinv[0][3]
-    qy = persinv[1][0]*dx + persinv[1][1]*dy + persinv[1][3]
-    qz = persinv[2][0]*dx + persinv[2][1]*dy + persinv[2][3]
-    qw = persinv[3][0]*dx + persinv[3][1]*dy + persinv[3][3]
-    if abs(qw) < 1e-12: return None
-    qx, qy, qz = qx/qw, qy/qw, qz/qw
-    vm = rv3d.view_matrix
-    fx, fy, fz = -vm[2][0], -vm[2][1], -vm[2][2]   # world-space view forward
-    if rv3d.is_perspective:
-        viewinv = vm.inverted()
-        ox, oy, oz = viewinv[0][3], viewinv[1][3], viewinv[2][3]   # eye
-        dxr, dyr, dzr = qx-ox, qy-oy, qz-oz
-    else:
-        ox, oy, oz = qx, qy, qz
-        dxr, dyr, dzr = fx, fy, fz
+    ray = view_ray_floats(region, rv3d, coord)
+    if not ray: return None
+    (ox, oy, oz), (dxr, dyr, dzr), (fx, fy, fz) = ray
     px, py, pz = depth_location[0], depth_location[1], depth_location[2]
     denom = dxr*fx + dyr*fy + dzr*fz
     if abs(denom) < 1e-12: return None
@@ -153,27 +165,27 @@ def size2D_to_size(
     # `depth3D` runs along a ray that is generally off-axis, while the frame widens with depth
     # measured along the view direction, so project the ray distance onto the view axis first.
     xy = Vector((pt[0], pt[1])) if pt is not None else Vector((rgn.width * 0.5, rgn.height * 0.5))
-    ray_dir = region_2d_to_vector_3d(rgn, r3d, xy)
-    if not ray_dir:
+    ray = view_ray(rgn, r3d, xy)
+    if not ray:
         return None
     vm = r3d.view_matrix
     view_forward = Vector((-vm[2][0], -vm[2][1], -vm[2][2]))  # unit, world space
-    return depth3D * ray_dir.normalized().dot(view_forward) * per_pixel
+    return depth3D * ray[1].dot(view_forward) * per_pixel
+
+def ray4_from_screen(context : Context, point_screen : Sequence[float]) -> tuple[Vector, Vector] | tuple[None, None]:
+    ''' view_ray as 4D vectors: origin with w=1 and unit direction with w=0. '''
+    if not context.region_data: return (None, None)
+    ray = view_ray(context.region, context.region_data, point_screen)
+    if not ray: return (None, None)
+    o, d = ray
+    return Vector((*o, 1.0)), Vector((*d, 0.0))
 
 def ray_from_mouse(context : Context, event : Event) -> tuple[Vector, Vector] | tuple[None, None]:
-    mouse = (event.mouse_region_x, event.mouse_region_y)
-    if not context.region_data:
-        return (None, None)
-    return (
-        Vector((*region_2d_to_origin_3d(context.region, context.region_data, mouse), 1.0)),
-        Vector((*region_2d_to_vector_3d(context.region, context.region_data, mouse).normalized(), 0.0)),
-    )
+    return ray4_from_screen(context, (event.mouse_region_x, event.mouse_region_y))
 
 def direction_from_mouse(context, event) -> Vector:
     if not context.region_data: return (None, None)
-    mouse = (event.mouse_region_x, event.mouse_region_y)
-    v = region_2d_to_vector_3d(context.region, context.region_data, mouse).normalized()
-    return Vector(( v.x, v.y, v.z, 0.0 ))
+    return ray4_from_screen(context, (event.mouse_region_x, event.mouse_region_y))[1]
 
 def direction_from_point(context : Context, point_screen_or_world : Vector) -> Vector | None:
     if not context.region_data:
@@ -186,8 +198,7 @@ def direction_from_point(context : Context, point_screen_or_world : Vector) -> V
     else:
         point_screen = point_screen_or_world
 
-    v = region_2d_to_vector_3d(context.region, context.region_data, point_screen).normalized()
-    return Vector(( v.x, v.y, v.z, 0.0 ))
+    return ray4_from_screen(context, point_screen)[1]
 
 def ray_from_point(context:Context, point_screen_or_world:Vector|Sequence[float]) -> tuple[Vector|None, Vector|None]:
     # if point is 2d, treat as being in screen space
@@ -198,10 +209,7 @@ def ray_from_point(context:Context, point_screen_or_world:Vector|Sequence[float]
         if not point_screen: return (None, None)
     else:
         point_screen : Sequence[float] = point_screen_or_world
-    return (
-        Vector((*region_2d_to_origin_3d(context.region, context.region_data, point_screen), 1.0)),
-        Vector((*region_2d_to_vector_3d(context.region, context.region_data, point_screen).normalized(), 0.0)),
-    )
+    return ray4_from_screen(context, point_screen)
 
 def ray_from_point_through_point(context, pt0_world, pt1_world):
     if not context.region_data: return (None, None)
@@ -220,7 +228,9 @@ def plane_normal_from_points(context, p0, p1):
         p1 = location_3d_to_region_2d(context.region, context.region_data, p1)
         if not p1: return (None, None)
     w, h = context.area.width, context.area.height
-    q0 = region_2d_to_origin_3d(context.region, context.region_data, Vector((w/2, h/2)))
+    ray = view_ray(context.region, context.region_data, (w/2, h/2))
+    if not ray: return (None, None)
+    q0 = ray[0]
     q1 = region_2d_to_location_3d_stable(context.region, context.region_data, p0, context.edit_object.location)
     q2 = region_2d_to_location_3d_stable(context.region, context.region_data, p1, context.edit_object.location)
     d0 = (q1 - q0).normalized()

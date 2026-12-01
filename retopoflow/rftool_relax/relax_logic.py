@@ -20,7 +20,7 @@ Created by Jonathan Denning, Jonathan Lampel
 '''
 
 import bmesh
-from bpy_extras.view3d_utils import location_3d_to_region_2d, region_2d_to_origin_3d, region_2d_to_vector_3d
+from bpy_extras.view3d_utils import location_3d_to_region_2d
 from bpy.types import Context, Event, Region, RegionView3D, Mesh, PropertyGroup
 from mathutils import Vector, Matrix
 from mathutils.bvhtree import BVHTree
@@ -64,6 +64,7 @@ from ..common.raycast import (
     nearest_point_valid_sources,
     iter_all_valid_sources,
     make_hidden_tester,
+    view_ray,
     source_ray_cast,
     source_closest_point_on_mesh,
     source_world_bvh,
@@ -282,10 +283,9 @@ class Relax_Logic(FeatureRunsMixin):
             def ray_from_point_fast(rgn:Region, r3d:RegionView3D, point_world:Sequence[float]|Vector) -> tuple[Vector|None, Vector|None]:
                 point_screen : Sequence[float]|None = location_3d_to_region_2d(rgn, r3d, point_world)  # pyright: ignore [reportAssignmentType]
                 if not point_screen: return (None, None)
-                return (
-                    Vector((*region_2d_to_origin_3d(rgn, r3d, point_screen), 1.0)),
-                    Vector((*region_2d_to_vector_3d(rgn, r3d, point_screen).normalized(), 0.0)),
-                )
+                ray = view_ray(rgn, r3d, point_screen)
+                if not ray: return (None, None)
+                return (Vector((*ray[0], 1.0)), Vector((*ray[1], 0.0)))
 
             def is_point_hidden_fast(point_world:Vector, *,factor:float=0.99) -> bool:
                 ray_to_e_world, ray_to_d_world = ray_from_point_fast(rgn, r3d, point_world)

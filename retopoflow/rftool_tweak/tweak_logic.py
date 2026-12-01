@@ -23,7 +23,7 @@ import bmesh
 import bpy
 from bmesh.types import BMesh, BMVert, BMEdge
 from bpy.types import Context, Event, Region, RegionView3D, Mesh, PropertyGroup
-from bpy_extras.view3d_utils import location_3d_to_region_2d, region_2d_to_origin_3d, region_2d_to_vector_3d, region_2d_to_location_3d
+from bpy_extras.view3d_utils import location_3d_to_region_2d
 from mathutils import Vector, Matrix
 from mathutils.kdtree import KDTree
 
@@ -45,7 +45,7 @@ from ..common.maths import point_to_bvec3, direction_to_bvec3, local_to_world
 from ..common.raycast import (
     source_xform_tuple,
     raycast_valid_sources, nearest_point_valid_sources, raycast_point_capped_valid_sources,
-    mouse_from_event, iter_all_valid_sources, make_hidden_tester, region_2d_to_location_3d_stable,
+    mouse_from_event, iter_all_valid_sources, make_hidden_tester, region_2d_to_location_3d_stable, view_ray,
 )
 
 from ...addon_common.common.maths import sign_threshold
@@ -201,6 +201,8 @@ class Tweak_Logic(SourceSnapMixin):
         # Sweeps find unmoved verts in the shared tree and moved verts in self.moved
         self.verts_kd = target_verts_kd(context)
         self.moved = MovedVerts(self.matrix_world, self.brush.get_scaled_radius())
+        # vert -> (screen point the grab last aimed it at, the co it wrote)
+        self.grab_aim: dict[BMVert, tuple[Vector, Vector]] = {}
 
         # Vert visibility is tested at the vert's position from the start of the stroke. Loop verts and
         # companions skip the test on the first sweep, so they're tested later at their current position.
@@ -340,10 +342,9 @@ class Tweak_Logic(SourceSnapMixin):
             def ray_from_point_fast(rgn:Region, r3d:RegionView3D, point_world:Sequence[float]|Vector) -> tuple[Vector|None, Vector|None]:
                 point_screen : Sequence[float]|None = location_3d_to_region_2d(rgn, r3d, point_world)  # pyright: ignore [reportAssignmentType]
                 if not point_screen: return (None, None)
-                return (
-                    Vector((*region_2d_to_origin_3d(rgn, r3d, point_screen), 1.0)),
-                    Vector((*region_2d_to_vector_3d(rgn, r3d, point_screen).normalized(), 0.0)),
-                )
+                ray = view_ray(rgn, r3d, point_screen)
+                if not ray: return (None, None)
+                return (Vector((*ray[0], 1.0)), Vector((*ray[1], 0.0)))
 
             def is_point_hidden_fast(point_world:Vector, *, factor:float=0.99) -> bool:
                 ray_to_e_world, ray_to_d_world = ray_from_point_fast(rgn, r3d, point_world)
@@ -907,6 +908,7 @@ class Tweak_Logic(SourceSnapMixin):
 
         for (bmv, co_orig, xy, strength) in self.verts:
             effective_strength = 0.0 if (is_nudge or is_pinch_magnify) else strength
+            aim_xy = None
             if self.mask_opt('boundary') == 'SLIDE' and bmv in self.boundary_verts:
                 new_co = Vector(bmv.co)
                 delta_strength = delta.length * effective_strength * pressure
@@ -922,8 +924,13 @@ class Tweak_Logic(SourceSnapMixin):
                         if p is not None:
                             new_co = p
             else:
-                cur_xy = self.project_bmv(context, bmv) or xy
-                new_co = self.raycast_capped(context, bmv, cur_xy + delta * effective_strength * pressure)
+                # Continue from where this vert was aimed last frame, unless something moved it since.
+                # Re-projecting its position every frame compounds raycast error (#1803).
+                # Blender's grab and sculpt brushes avoid this the same way.
+                aimed = self.grab_aim.get(bmv)
+                cur_xy = aimed[0] if aimed and aimed[1] == bmv.co else (self.project_bmv(context, bmv) or xy)
+                aim_xy = cur_xy + delta * effective_strength * pressure
+                new_co = self.raycast_capped(context, bmv, aim_xy)
                 if new_co is None: continue
                 if self.mask_opt('seams') == 'SLIDE' and bmv in self.seam_verts:
                     if self.seam_accel:
@@ -983,6 +990,14 @@ class Tweak_Logic(SourceSnapMixin):
 
 
             if new_co: self.moved.write(bmv, new_co)
+            if aim_xy is not None:
+                # Keep the aim only if the vert landed on it so clamped verts stay clamped
+                GRAB_AIM_TOLERANCE_PX = 0.5
+                landed_xy = self.project_bmv(context, bmv)
+                if landed_xy and (landed_xy - aim_xy).length_squared <= GRAB_AIM_TOLERANCE_PX ** 2:
+                    self.grab_aim[bmv] = (aim_xy, bmv.co.copy())
+                else:
+                    self.grab_aim.pop(bmv, None)
 
         if is_nudge:
             # Loops mode: defer election to the first meaningful movement so stroke direction

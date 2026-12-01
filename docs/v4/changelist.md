@@ -3,7 +3,9 @@
 This document contains details about what has changed in Retopoflow in version 4.
 
 ### 4.2.3
-- Source BVH is now cached when entering Retopoflow instead of on the first stroke
+- Sources can now be cached when entering Retopoflow instead of on the first stroke
+- Source caching was sped up a bit
+- Fixed issue with the Tweak Brush in large scenes with a close near clip plane
 
 ### 4.2.2
 
