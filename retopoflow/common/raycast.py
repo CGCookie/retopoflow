@@ -260,7 +260,7 @@ def is_point_occluded(context : Context, point_world : Vector, *, offset : float
         return False  # the source is drawn see-through, so it hides nothing
     if not context.region_data:
         return False
-    direction = direction_from_point(context, point_world)
+    eye, direction = ray_from_point(context, point_world)
     if not direction:
         return False
     if offset is None:
@@ -280,7 +280,13 @@ def is_point_occluded(context : Context, point_world : Vector, *, offset : float
         Vector((*(p - d * nudge), 1.0)),
         Vector((*(-d), 0.0)),
     )
-    return raycast_ray_valid_sources(context, ray, world=True, respect_clip_planes=True, sources=sources) is not None
+    hit = raycast_ray_valid_sources(context, ray, world=True, respect_clip_planes=True, sources=sources)
+    if hit is None:
+        return False
+    if not context.region_data.is_perspective:
+        return True
+    # The ray has no end. Ignore hits behind the eye in perspective view (#1802)
+    return (eye.xyz - hit).dot(-d) > 0.0
 
 def is_point_hidden(context : Context, co_edit : Vector, *,
                     use_offset : bool = True, sources : Sequence[tuple] | None = None,
