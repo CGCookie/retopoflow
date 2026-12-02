@@ -259,6 +259,8 @@ class RFOperator_Tweak_QuickSwitch(RFOperator):
 
     rf_keymaps : RFKeyMaps = [
         (bl_idname, {'type': 'LEFTMOUSE', 'value': 'CLICK_DRAG', 'ctrl': 1, 'shift': 1}, None),
+        # Tweak uses Alt to toggle Nudge Loops
+        (bl_idname, {'type': 'LEFTMOUSE', 'value': 'CLICK_DRAG', 'ctrl': 1, 'shift': 1, 'alt': 1}, None),
     ]
 
     running : bool # pyright: ignore[reportUninitializedInstanceVariable]

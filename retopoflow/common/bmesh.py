@@ -672,6 +672,56 @@ def get_bmv_next_loop_vert(prev : BMVert, cur : BMVert, walk_boundaries:bool=Tru
     return best
 
 
+def get_loop_rail_verts(loop: 'list[BMVert]', is_closed: bool) -> 'list[tuple[BMVert | None, BMVert | None]]':
+    ''' For each vert of an ordered edge loop, its neighbor across the loop on side A and on side B.
+    A side is None where the mesh ends. Consecutive loop edges must not share a face, as in a loop
+    walked with get_bmv_next_loop_vert. '''
+    def other_face_edge(bmf, bmv, bme):
+        return next((e for e in bmf.edges if e != bme and bmv in e.verts), None)
+
+    count = len(loop)
+    edges = []
+    for i in range(count if is_closed else count - 1):
+        v, w = loop[i], loop[(i + 1) % count]
+        edges.append(next(e for e in v.link_edges if e.other_vert(v) == w))
+
+    # Faces on side A and side B of each loop edge. Carry each side to the next edge through
+    # the face edge it shares at the vert between them, so a side stays consistent as the loop bends.
+    sides: 'list[list]' = []
+    for i, bme in enumerate(edges):
+        faces = list(bme.link_faces)
+        side = [None, None]
+        if sides:
+            for s in (0, 1):
+                prev_face = sides[-1][s]
+                if prev_face is None: continue
+                shared = other_face_edge(prev_face, loop[i], edges[i - 1])
+                side[s] = next((f for f in faces if shared is not None and shared in f.edges), None)
+        # Faces not reached from the previous edge fill the open sides
+        for f in faces:
+            if f in side: continue
+            if side[0] is None: side[0] = f
+            elif side[1] is None: side[1] = f
+        sides.append(side)
+
+    rails = []
+    for i, bmv in enumerate(loop):
+        # Edges touching bmv: the incoming one first, then the outgoing one
+        touching = []
+        if i > 0 or is_closed: touching.append((i - 1) % len(edges))
+        if i < len(edges): touching.append(i)
+        rail = [None, None]
+        for s in (0, 1):
+            for j in touching:
+                if sides[j][s] is None: continue
+                cross = other_face_edge(sides[j][s], bmv, edges[j])
+                if cross is None or cross in edges: continue
+                rail[s] = cross.other_vert(bmv)
+                break
+        rails.append((rail[0], rail[1]))
+    return rails
+
+
 def nearest_bmv_world(context, bm, matrix, matrix_inv, co_world, *, distance=1.84467e19, distance2d=10):
     # note: xform co local, so technically we are not finding the closest in world-space
     #       as object could be scaled non-uniformly, but this is faster!

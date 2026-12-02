@@ -35,7 +35,7 @@ from collections.abc import Sequence
 from ..common.accel import EdgeMarkAccel, SourceAccel, Accel, SourceCache, VertsKD, MovedVerts, target_verts_kd
 from ..common.drawing import Drawing, CC_2D_POINTS
 from ...addon_common.common.colors import Color4
-from ..common.bmesh import get_bmesh_emesh, is_bmvert_boundary, is_bmvert_corner, bmv_co_isnan, get_bmv_avg_edge_len, get_bmv_next_loop_vert
+from ..common.bmesh import get_bmesh_emesh, is_bmvert_boundary, is_bmvert_corner, bmv_co_isnan, get_bmv_avg_edge_len, get_bmv_next_loop_vert, get_loop_rail_verts
 from ..common.object import mirror_settings
 from ..common.bmesh_attributes import (
     is_bmvert_on_edgemark, is_bmedge_edgemark, BMMarking,
@@ -97,7 +97,11 @@ class Tweak_Logic(SourceSnapMixin):
     # is declared on FeatureRunsMixin
 
     nudge_loop_verts : 'set[BMVert]'  # loop elected once per Nudge-Loops stroke; empty for Brush mode
-    nudge_vert_tangents : 'dict[BMVert, Vector]'  # slide tangent per vert, locked once (at election or first encounter)
+    # loop vert -> (world co at election, rail toward side A, rail toward side B)
+    nudge_slide : 'dict[BMVert, tuple[Vector, Vector, Vector]]'
+    nudge_slide_handle : 'BMVert | None'  # loop vert nearest the press, which follows the cursor
+    nudge_slide_amount : float  # fraction of each vert's rail, positive toward side A
+    nudge_vert_tangents : 'dict[BMVert, Vector]'  # slide direction per vert beside the loop, locked on first encounter
 
     verts_filtered : list[BMVert]
     verts : list[tuple]  # (bmv, original co, projected xy, brush strength) captured at grab time
@@ -189,8 +193,10 @@ class Tweak_Logic(SourceSnapMixin):
         self.stroke_snap_radius = 0.0  # computed after collect_verts below
         self.nudge_loop_verts: set[BMVert] = set()
         self.nudge_loop_elected: bool = False
-        self.nudge_stroke_dir_2d: 'Vector | None' = None  # locked at election time
-        self.nudge_vert_tangents: dict[BMVert, Vector] = {}  # locked at election or first encounter
+        self.nudge_slide = {}
+        self.nudge_slide_handle = None
+        self.nudge_slide_amount = 0.0
+        self.nudge_vert_tangents = {}
 
         # Spatial accel over all non-hidden retopo verts for O(1) corner-occupant lookup.
         # Only built when feature snapping is active
@@ -451,7 +457,6 @@ class Tweak_Logic(SourceSnapMixin):
         self.island_out.update(seen)
         return False
 
-
     def elect_nudge_loop(self, context, stroke_2d: Vector):
         ''' Pick the edge nearest the press point that runs across the stroke, then walk its full loop.
         stroke_2d is the screen displacement from the press point. '''
@@ -460,7 +465,6 @@ class Tweak_Logic(SourceSnapMixin):
         M = self.matrix_world
         mouse_2d = self.mouse
         stroke_dir_2d = stroke_2d.normalized()
-        self.nudge_stroke_dir_2d = stroke_dir_2d  # lock direction for the whole stroke
 
         # Only edges more than 45° off the stroke count, so the walked loop runs across the stroke.
         check_occluded = self.exclude_opt('occluded')
@@ -496,64 +500,50 @@ class Tweak_Logic(SourceSnapMixin):
 
         v0, v1 = best_edge.verts[0], best_edge.verts[1]
 
-        # For a boundary guide loop the walk must stop at corners so it spans only the
-        # segment between two corner anchors.  Interior loops continue as before.
+        # A boundary loop stops at corners so it spans only the segment between two corner anchors
         is_boundary_loop = best_edge.is_boundary
 
-        # Walk both directions from the seed edge to collect the full loop.
+        # Walk both directions from the seed edge to collect the loop in order
         loop_verts: set[BMVert] = set()
-        def walk_from(cur, prev):
+        def walk_from(cur, prev) -> 'list[BMVert]':
+            walked = []
             while cur not in loop_verts and len(loop_verts) < 500:
                 loop_verts.add(cur)
-                # Corner verts on a boundary loop are anchor points — include them
-                # but don't walk past them.
+                walked.append(cur)
                 if is_boundary_loop and is_bmvert_corner(cur):
                     break
                 nxt = get_bmv_next_loop_vert(prev, cur)
                 if nxt is None: break
                 prev, cur = cur, nxt
+            return walked
 
-        walk_from(v0, v1)
-        walk_from(v1, v0)
+        behind = walk_from(v0, v1)
+        is_closed = v1 in loop_verts  # the walk from v0 came all the way around
+        loop = behind[::-1] + walk_from(v1, v0)
         self.nudge_loop_verts = loop_verts
 
-        # Precompute a locked slide tangent for every loop vert from stable (pre-movement)
-        # positions.  The tangent is the cross-edge direction (perpendicular to the loop)
-        # derived from local loop geometry so curved loops work correctly.
+        # Each vert slides along its own rails, with positions taken from before the stroke moved anything
+        self.nudge_slide.clear()
         self.nudge_vert_tangents.clear()
-        def best_tangent_3d(bmv_):
-            # Build local loop tangent from this vert's loop-direction neighbors.
-            loop_nbs_ = [bme_.other_vert(bmv_) for bme_ in bmv_.link_edges
-                         if not bme_.other_vert(bmv_).hide
-                         and bme_.other_vert(bmv_) in loop_verts]
-            if len(loop_nbs_) >= 2:
-                lt_ = (M @ loop_nbs_[1].co) - (M @ loop_nbs_[0].co)
-            elif len(loop_nbs_) == 1:
-                lt_ = (M @ loop_nbs_[0].co) - (M @ bmv_.co)
-            else:
-                return None
-            if lt_.length < 1e-8: return None
-            lt_ = lt_ / lt_.length
-            # Among cross-edge (non-loop) neighbors, pick the one whose 3D direction
-            # is most perpendicular to the local loop tangent.  This is correct for
-            # any loop curvature; stroke_dir_2d is not used for selection here.
-            best_perp_ = -1.0
-            best_t3d_: 'Vector | None' = None
-            for bme_ in bmv_.link_edges:
-                nb_ = bme_.other_vert(bmv_)
-                if nb_.hide or nb_ in loop_verts: continue
-                d3d_ = (M @ nb_.co) - (M @ bmv_.co)
-                if d3d_.length < 1e-8: continue
-                d3d_n_ = d3d_ / d3d_.length
-                perp_ = 1.0 - abs(d3d_n_.dot(lt_))
-                if perp_ > best_perp_:
-                    best_perp_ = perp_
-                    best_t3d_ = d3d_n_  # sign is irrelevant: projection handles direction
-            return best_t3d_
-        for bmv_ in loop_verts:
-            t3d_ = best_tangent_3d(bmv_)
-            if t3d_ is not None:
-                self.nudge_vert_tangents[bmv_] = t3d_
+        self.nudge_slide_amount = 0.0
+        for bmv, (rail_a, rail_b) in zip(loop, get_loop_rail_verts(loop, is_closed)):
+            co = M @ bmv.co
+            a = (M @ rail_a.co - co) if rail_a is not None and not rail_a.hide else None
+            b = (M @ rail_b.co - co) if rail_b is not None and not rail_b.hide else None
+            if a is not None and a.length < 1e-8: a = None
+            if b is not None and b.length < 1e-8: b = None
+            if a is None and b is None: continue
+            # Where the mesh ends on one side, slide past the vert by mirroring the other rail
+            self.nudge_slide[bmv] = (co, a if a is not None else -b, b if b is not None else -a)
+
+        handle_dist = math.inf
+        self.nudge_slide_handle = None
+        for bmv, (co, *_) in self.nudge_slide.items():
+            p = location_3d_to_region_2d(rgn, r3d, co)
+            if p is None: continue
+            dist = (p - mouse_2d).length
+            if dist < handle_dist:
+                handle_dist, self.nudge_slide_handle = dist, bmv
 
     def nudge_companion_verts(self, reach: float) -> 'set[BMVert]':
         ''' The elected loop plus every vert within `reach` of it from walking along mesh edges.
@@ -590,10 +580,11 @@ class Tweak_Logic(SourceSnapMixin):
         # The tree is only out of date for verts this stroke moved, and self.moved has those
         return self.verts_kd.get(self.bm, co_world, reach) | self.moved.get(co_world, reach)
 
-    def verts_near_loop(self, radius: float) -> 'dict[BMVert, float]':
-        ''' Verts within radius of any loop vert, mapped to their distance to the nearest loop vert. '''
+    def verts_near_loop(self, radius: float) -> 'dict[BMVert, tuple[float, BMVert]]':
+        ''' Verts within radius of any loop vert, mapped to their distance to the nearest loop vert and that loop vert. '''
         M = self.matrix_world
-        loop_worlds = [M @ v.co for v in self.nudge_loop_verts if v.is_valid and not v.hide]
+        loop = [v for v in self.nudge_loop_verts if v.is_valid and not v.hide]
+        loop_worlds = [M @ v.co for v in loop]
         if not loop_worlds or not self.verts_kd: return {}
         loop_kd = KDTree(len(loop_worlds))
         for i, co in enumerate(loop_worlds): loop_kd.insert(co, i)
@@ -606,15 +597,16 @@ class Tweak_Logic(SourceSnapMixin):
         pool = {verts[i] for i in indices if i < count}
         for lw in loop_worlds: pool.update(self.moved.near(lw, reach))
 
-        near: dict[BMVert, float] = {}
+        near: dict[BMVert, tuple[float, BMVert]] = {}
         for bmv in pool:
             bmv_world = M @ bmv.co
             _co, i, nearest = loop_kd.find(bmv_world)
             if nearest > reach: continue
             # The KD nearest can be off by float error, so compare exact distances to any near-ties
-            ties = loop_kd.find_range(bmv_world, nearest * 1.0001)
-            dist = min((bmv_world - loop_worlds[j]).length for _co, j, _dist in ties) if ties else (bmv_world - loop_worlds[i]).length
-            if dist <= radius: near[bmv] = dist
+            ties = [j for _co, j, _dist in loop_kd.find_range(bmv_world, nearest * 1.0001)] or [i]
+            j = min(ties, key=lambda j: (bmv_world - loop_worlds[j]).length)
+            dist = (bmv_world - loop_worlds[j]).length
+            if dist <= radius: near[bmv] = (dist, loop[j])
         return near
 
 
@@ -1078,9 +1070,7 @@ class Tweak_Logic(SourceSnapMixin):
     def smudge_sweep(self, context, mouse: Vector, delta: Vector, delta_3d: 'Vector | None', pressure: float, pre_frame_world: 'dict[BMVert, Vector]'):
         ''' Nudge-style smear: every vert under the brush is pushed in the 3D stroke
         direction this frame, snapped back onto the source mesh via nearest-point projection.
-        - Smooth-step falloff (t²(3-2t)) for a rounded profile.
-        - Small lateral spread (10% of forward push) to avoid bunching.
-        - Strength controlled by brush.strength only; smudge_factor is on/off + grab blend. '''
+        In Loops mode the elected loop slides along its rails instead. '''
         if not self.brush.hit_p:
             return
         brush_centre_world = Vector(self.brush.hit_p)
@@ -1090,13 +1080,10 @@ class Tweak_Logic(SourceSnapMixin):
 
         if delta.length < 1e-4:
             return
-        # In Loops mode use the direction locked at election time so the loop slides
-        # in a straight line regardless of how the brush moves after the first tick.
-        stroke_dir_2d = (
-            self.nudge_stroke_dir_2d
-            if (self.nudge_loop_verts and self.nudge_stroke_dir_2d is not None)
-            else delta.normalized()
-        )
+
+        if self.nudge_loop_verts:
+            self.slide_nudge_loop(context, delta_3d, pressure, radius3D)
+            return
 
         M = self.matrix_world
         brush_strength = self.brush.strength
@@ -1105,137 +1092,28 @@ class Tweak_Logic(SourceSnapMixin):
         if brush_centre_2d is None:
             return
 
-        # In Loops mode each loop vert acts as a brush center, so get each vert's distance to the loop up front.
-        near_loop: 'dict[BMVert, float]' = {}
-        companions: 'set[BMVert]' = set()
-        if self.nudge_loop_verts:
-            near_loop = self.verts_near_loop(radius3D)
-            companions = self.nudge_companion_verts(radius3D)
-            candidates = {v for v in self.nudge_loop_verts if v.is_valid} | near_loop.keys()
-        else:
-            candidates = self.verts_near(brush_centre_world, radius3D)
-        if not self.first_sweep_done:
-            # Loop verts and companions skip the visibility test on this sweep, so test them later
-            self.visibility_from_current_co.update(self.nudge_loop_verts, companions)
-            self.first_sweep_done = True
+        candidates = self.verts_near(brush_centre_world, radius3D)
+        self.first_sweep_done = True
 
-        # Sort to match bm.verts order. A Loops tangent computed on first encounter reads neighbors that may
-        # have already moved this frame, so the order changes the result.
         for bmv in sorted(candidates, key=lambda v: v.index):
             if bmv.hide or not bmv.is_valid:
                 continue
-            # The elected loop and the verts beside it move even where they dip behind the source.
-            # Occlusion gates which loop gets elected, not which verts follow it.
-            is_loop_vert = bmv in self.nudge_loop_verts
-            if self.is_vert_excluded(bmv, ignore_occluded=(is_loop_vert or bmv in companions)):
+            if self.is_vert_excluded(bmv):
                 continue
 
-            if self.nudge_loop_verts:
-                if is_loop_vert:
-                    # Loop vert: always pushed at full strength.
-                    t_lin = 1.0
-                    t = 1.0
-                else:
-                    # Non-loop vert: falloff from the nearest loop vert in world space,
-                    # as if every loop vert were its own brush center.
-                    dist_to_loop = near_loop.get(bmv)
-                    if dist_to_loop is None:
-                        continue
-                    t_lin = 1.0 - dist_to_loop / radius3D
-                    t = t_lin
-            else:
-                dist = (M @ bmv.co - brush_centre_world).length
-                if dist > radius3D:
-                    continue
-                t_lin = 1.0 - dist / radius3D
-                vert_str = self.brush.get_strength_Point(M @ bmv.co)
-                t = vert_str / brush_strength if brush_strength > 1e-8 else t_lin
-
-            cur_2d = self.project_bmv(context, bmv)
-            if cur_2d is None:
+            dist = (M @ bmv.co - brush_centre_world).length
+            if dist > radius3D:
                 continue
+            t_lin = 1.0 - dist / radius3D
+            vert_str = self.brush.get_strength_Point(M @ bmv.co)
+            t = vert_str / brush_strength if brush_strength > 1e-8 else t_lin
 
+            if self.project_bmv(context, bmv) is None:
+                continue
             if delta_3d is None:
                 continue
 
-            if self.nudge_loop_verts:
-                # Loops mode: use the 3D tangent locked at election time (loop verts) or cached on
-                # first encounter (surrounding verts).  Never recompute from live positions —
-                # that caused diagonal-stroke flipping as edges drifted between frames.
-                tangent_3d = self.nudge_vert_tangents.get(bmv)
-                if tangent_3d is None:
-                    # First time this vert enters the brush: compute and lock from stable positions.
-                    best_t3d_c: 'Vector | None' = None
-
-                    if is_loop_vert:
-                        # Loop vert off-screen at election: use local loop tangent geometry,
-                        # matching elect_nudge_loop exactly.
-                        loop_nbs_c = [bme.other_vert(bmv) for bme in bmv.link_edges
-                                      if not bme.other_vert(bmv).hide
-                                      and bme.other_vert(bmv) in self.nudge_loop_verts]
-                        lt_c: 'Vector | None' = None
-                        if len(loop_nbs_c) >= 2:
-                            lt_c = (M @ loop_nbs_c[1].co) - (M @ loop_nbs_c[0].co)
-                        elif len(loop_nbs_c) == 1:
-                            lt_c = (M @ loop_nbs_c[0].co) - (M @ bmv.co)
-                        if lt_c is not None and lt_c.length > 1e-8:
-                            lt_c = lt_c / lt_c.length
-                            best_perp_c = -1.0
-                            for bme in bmv.link_edges:
-                                nb = bme.other_vert(bmv)
-                                if nb.hide or nb in self.nudge_loop_verts: continue
-                                d3d_c = (M @ nb.co) - (M @ bmv.co)
-                                if d3d_c.length < 1e-8: continue
-                                d3d_c_n = d3d_c / d3d_c.length
-                                perp_c = 1.0 - abs(d3d_c_n.dot(lt_c))
-                                if perp_c > best_perp_c:
-                                    best_perp_c = perp_c
-                                    best_t3d_c = d3d_c_n
-                    else:
-                        # Adjacent (non-loop) vert: the edge toward a loop vert IS the
-                        # perpendicular direction by definition, regardless of how the loop
-                        # curves.  Pick by largest projected screen length (most visible)
-                        # rather than stroke alignment, so curved loops work correctly.
-                        best_vis_c = -1.0
-                        for bme in bmv.link_edges:
-                            nb = bme.other_vert(bmv)
-                            if nb.hide or nb not in self.nudge_loop_verts: continue
-                            d3d_c = (M @ nb.co) - (M @ bmv.co)
-                            if d3d_c.length < 1e-8: continue
-                            p_nb_c = self.project_bmv(context, nb)
-                            if p_nb_c is None: continue
-                            vis_c = (Vector(p_nb_c) - Vector(cur_2d)).length
-                            if vis_c > best_vis_c:
-                                best_vis_c = vis_c
-                                best_t3d_c = d3d_c / d3d_c.length
-                        if best_t3d_c is None:
-                            # No visible loop-vert neighbor; fall back to best stroke alignment.
-                            best_dot_fb = -1.0
-                            for bme in bmv.link_edges:
-                                nb = bme.other_vert(bmv)
-                                if nb.hide: continue
-                                p_nb_c = self.project_bmv(context, nb)
-                                if p_nb_c is None: continue
-                                d2d_c = Vector(p_nb_c) - Vector(cur_2d)
-                                if d2d_c.length < 1e-4: continue
-                                dot_fb = abs((d2d_c / d2d_c.length).dot(stroke_dir_2d))
-                                if dot_fb > best_dot_fb:
-                                    best_dot_fb = dot_fb
-                                    d3d_c = (M @ nb.co) - (M @ bmv.co)
-                                    if d3d_c.length > 1e-8:
-                                        best_t3d_c = d3d_c / d3d_c.length
-
-                    if best_t3d_c is not None:
-                        self.nudge_vert_tangents[bmv] = best_t3d_c
-                        tangent_3d = best_t3d_c
-                if tangent_3d is not None:
-                    proj_3d = delta_3d.dot(tangent_3d)
-                    push_3d = tangent_3d * proj_3d * t * brush_strength * pressure
-                else:
-                    push_3d = delta_3d * t * brush_strength * pressure
-            else:
-                push_3d = delta_3d * t * brush_strength * pressure
-
+            push_3d = delta_3d * t * brush_strength * pressure
             # Cap the per-frame push to one brush radius
             if push_3d.length > radius3D:
                 push_3d = push_3d * (radius3D / push_3d.length)
@@ -1247,6 +1125,82 @@ class Tweak_Logic(SourceSnapMixin):
             new_co = self.apply_slide_constraints(bmv, new_co)
             new_co = self.apply_mirror_clip(context, bmv, new_co)
             self.moved.write(bmv, new_co)
+
+    def slide_nudge_loop(self, context, delta_3d: 'Vector | None', pressure: float, radius3D: float):
+        ''' Slide the elected loop along its rails like an edge slide, and move the verts within radius3D
+        of it the same way with falloff. '''
+        M = self.matrix_world
+        near_loop = self.verts_near_loop(radius3D)
+        companions = self.nudge_companion_verts(radius3D)
+        if not self.first_sweep_done:
+            # Loop verts and companions skip the visibility test on this sweep, so test them later
+            self.visibility_from_current_co.update(self.nudge_loop_verts, companions)
+            self.first_sweep_done = True
+
+        handle = self.nudge_slide.get(self.nudge_slide_handle)
+        if delta_3d is None or handle is None:
+            return
+
+        # Change the slide amount so the handle follows the cursor along the rail it is on
+        _co, a, b = handle
+        strength = self.brush.strength * pressure
+        amount_prev = amount = self.nudge_slide_amount
+        if amount > 0 or (amount == 0 and delta_3d.dot(a) > 0):
+            amount += delta_3d.dot(a) / a.length_squared * strength
+        else:
+            amount -= delta_3d.dot(b) / b.length_squared * strength
+        # Unclamped, since the verts beside the loop move out of the way with falloff
+        self.nudge_slide_amount = amount
+
+        def slide_offset(slide, amount):
+            # Offset from the vert's position at election
+            _co, a, b = slide
+            return a * amount if amount >= 0 else b * -amount
+
+        def write_snapped(bmv, new_world):
+            new_pt = nearest_point_valid_sources(context, point_to_bvec3(new_world), world=True, sources=self.sources, respect_clip_planes=True)
+            if new_pt is None: return
+            new_co = self.matrix_world_inv @ new_pt
+            new_co = self.apply_slide_constraints(bmv, new_co)
+            new_co = self.apply_mirror_clip(context, bmv, new_co)
+            self.moved.write(bmv, new_co)
+
+        # Move by the change in offset so other per-frame moves, like live relax, are kept
+        loop_moves: dict[BMVert, Vector] = {}
+        for bmv, slide in self.nudge_slide.items():
+            if bmv.hide or not bmv.is_valid: continue
+            # The elected loop moves even where it dips behind the source
+            if self.is_vert_excluded(bmv, ignore_occluded=True): continue
+            before = M @ bmv.co
+            write_snapped(bmv, before + slide_offset(slide, amount) - slide_offset(slide, amount_prev))
+            loop_moves[bmv] = M @ bmv.co - before
+
+        # Verts beside the loop move along their own edge most in line with the nearest loop vert's rail,
+        # by that loop vert's move with falloff
+        for bmv in sorted(near_loop.keys() - self.nudge_loop_verts, key=lambda v: v.index):
+            if bmv.hide or not bmv.is_valid: continue
+            if self.is_vert_excluded(bmv, ignore_occluded=(bmv in companions)): continue
+            dist, loop_bmv = near_loop[bmv]
+            loop_move = loop_moves.get(loop_bmv)
+            if loop_move is None or loop_move.length < 1e-8: continue
+            rail = self.nudge_vert_tangents.get(bmv)
+            if rail is None:
+                axis = self.nudge_slide[loop_bmv][1].normalized()
+                best_align = -1.0
+                for bme in bmv.link_edges:
+                    nb = bme.other_vert(bmv)
+                    if nb.hide: continue
+                    d = (M @ nb.co) - (M @ bmv.co)
+                    if d.length < 1e-8: continue
+                    d.normalize()
+                    if abs(d.dot(axis)) > best_align:
+                        best_align, rail = abs(d.dot(axis)), d
+                if rail is None: continue
+                self.nudge_vert_tangents[bmv] = rail
+            push_3d = rail * loop_move.dot(rail) * (1.0 - dist / radius3D)
+            if push_3d.length > radius3D:
+                push_3d = push_3d * (radius3D / push_3d.length)
+            write_snapped(bmv, (M @ bmv.co) + push_3d)
 
     def pinch_magnify_sweep(self, context, mouse: Vector, delta: Vector, pressure: float, is_pinch: bool):
         ''' Pinch/Magnify: every vert under the brush is pulled toward (Pinch) or pushed
