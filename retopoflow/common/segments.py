@@ -39,7 +39,7 @@ from ..common.bmesh_maths import orient_bmf_normals
 from ..common.bmesh_attributes import interp_bmvert_from_bmverts, bme_has_attributes
 from ..common.curves import (
     find_quadstrip_chains, fit_centerline_spline, ordered_rung_rails, ordered_rungs,
-    ordered_strip_bmvs, sharp_angle_indices,
+    ordered_strip_bmvs, sharp_angle_indices, ts_at_arc_fracs,
 )
 from ..common.maths import lerp, clamp, interp_direction, interp_piecewise
 from ..common.raycast import nearest_point_valid_sources, nearest_normal_valid_sources
@@ -182,25 +182,6 @@ def pin_to_mirror_planes(context : Context, verts, mirror_axes : frozenset):
             0 if 'y' in mirror_axes and sign_threshold(co.y, mt) == 0 else co.y,
             0 if 'z' in mirror_axes and sign_threshold(co.z, mt) == 0 else co.z,
         ))
-
-
-def ts_at_arc_fracs(spline, fracs : list[float]) -> list[float]:
-    ''' Spline t for each 0 to 1 fraction of the spline's total arc length. '''
-    # not the spline's own approximate_ts_at_intervals_uniform: that snaps to one of
-    # `split` discrete ts per segment and never returns t=0, bunching the first sample
-    lengths = spline.approximate_lengths_uniform()
-    total = sum(lengths) or 1e-6
-    last = len(lengths) - 1
-    ts = []
-    for f in fracs:
-        target = clamp(f, 0.0, 1.0) * total
-        for i, length in enumerate(lengths):
-            if target <= length or i == last:
-                local = clamp(target / length, 0.0, 1.0) if length > 1e-9 else 0.0
-                ts.append(i + spline[i].approximate_t_at_arc_length_fraction(local))
-                break
-            target -= length
-    return ts
 
 
 def reserved_arc_fracs(recipe : SegmentRecipe) -> tuple[set[float], set[float]]:
@@ -537,7 +518,7 @@ class QuadStripProvider:
             feature_radius = source_snap_radius(mean_full_width, use_fixed=use_fixed, fixed_distance=fixed_distance, avg_edge_factor=proximity)
 
         # Fit the shape-preserving centerline.
-        spline = fit_centerline_spline(
+        spline, _, _ = fit_centerline_spline(
             recipe.centerline_cos, cyclic=cyclic,
             bend_tolerance_factor=recipe.bend_tolerance_factor,
             sharp_angle=recipe.sharp_angle,
@@ -553,7 +534,7 @@ class QuadStripProvider:
             fracs = [j / count for j in range(nstations)]
         else:
             fracs = stations_with_reserved_fracs(nstations, reserved_fracs)
-        raw = [Vector(spline.eval(t)) for t in ts_at_arc_fracs(spline, fracs)]
+        raw = [Vector(spline.eval(t)) for t in ts_at_arc_fracs(spline.cbs, fracs)]
         base_half = (sum(recipe.half_widths) / len(recipe.half_widths)) if recipe.half_widths else 0.1
 
         # from the unsnapped stations
@@ -844,7 +825,7 @@ class EdgeLoopProvider:
         _, reserved_fracs = reserved_arc_fracs(recipe)
         count = max(min_segment_count(recipe), int(count))
 
-        spline = fit_centerline_spline(
+        spline, _, _ = fit_centerline_spline(
             recipe.centerline_cos, cyclic=cyclic,
             bend_tolerance_factor=recipe.bend_tolerance_factor,
             sharp_angle=recipe.sharp_angle,
@@ -858,7 +839,7 @@ class EdgeLoopProvider:
         fracs = [j / count for j in range(nstations)] if cyclic else stations_with_reserved_fracs(nstations, reserved_fracs)
         stations = [
             (nearest_point_valid_sources(context, Mw @ p, world=False, respect_clip_planes=True) or p)
-            for p in (Vector(spline.eval(t)) for t in ts_at_arc_fracs(spline, fracs))
+            for p in (Vector(spline.eval(t)) for t in ts_at_arc_fracs(spline.cbs, fracs))
         ]
 
         # Keep the old run until its attributes are copied to the new one.

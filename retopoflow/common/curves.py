@@ -21,6 +21,7 @@ Created by Jonathan Denning, Jonathan Lampel
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Callable, Sequence
 
 from mathutils import Vector
@@ -210,7 +211,8 @@ def derive_centerline_knots(coords, *, cyclic, bend_tolerance_factor, sharp_angl
 
 
 def fit_centerline_spline(coords, *, cyclic, bend_tolerance_factor, sharp_angle, forced_sharp_indices=frozenset()):
-    ''' Fit a CubicBezierSpline through the polyline `coords`, retaining its shape. '''
+    ''' Fit a CubicBezierSpline through the polyline `coords`, retaining its shape.
+    Returns (spline, knot indices, corner indices). '''
     n = len(coords)
     knots, corner_set = derive_centerline_knots(
         coords, cyclic=cyclic,
@@ -219,9 +221,10 @@ def fit_centerline_spline(coords, *, cyclic, bend_tolerance_factor, sharp_angle,
         forced_sharp_indices=forced_sharp_indices,
     )
     corners_for_fit = set(corner_set) | ({0, n - 1} if not cyclic else set())
-    return CubicBezierSpline.create_catmull_rom(
+    spline = CubicBezierSpline.create_catmull_rom(
         coords, knots, cyclic=cyclic, corner_indices=corners_for_fit,
     )
+    return spline, knots, corners_for_fit
 
 
 # =============================================================================
@@ -330,8 +333,9 @@ def ordered_strip_bmvs(strip : Sequence[BMEdge], *, cyclic : bool) -> list[BMVer
 class LoopStripChainProvider(ChainProvider):
     ''' Selected edges -> open strips and closed loops of BMVerts. '''
 
-    def __init__(self, only_boundary : bool):
+    def __init__(self, only_boundary : bool, use_limits : bool = True):
         self.only_boundary = only_boundary
+        self.use_limits = use_limits # Skip huge or messy selections
 
     def _is_selection_boundary(self, bme, sel_bmfs : set) -> bool:
         # Selection boundary, not topology boundary
@@ -346,11 +350,11 @@ class LoopStripChainProvider(ChainProvider):
         if self.only_boundary or any(self._is_selection_boundary(bme, sel_bmfs) for bme in sel_bmes):
             sel_bmes = [bme for bme in sel_bmes if self._is_selection_boundary(bme, sel_bmfs)]
 
-        if not sel_bmes or len(sel_bmes) >= 1000:
+        if not sel_bmes or (self.use_limits and len(sel_bmes) >= 1000):
             return None
 
         strips, cycles = get_boundary_strips_cycles(sel_bmes)
-        if len(strips) + len(cycles) > 5:
+        if self.use_limits and len(strips) + len(cycles) > 5:
             return None
 
         avg_len = sum(bme_length(bme) for bme in sel_bmes) / len(sel_bmes)
@@ -852,6 +856,29 @@ class QuadStripChainProvider(ChainProvider):
 # Curve-handle editing
 # =============================================================================
 
+def interior_relax_data(bm, boundary_idxs, interior_idxs, boundary_orig_co):
+    ''' The interior dict relax_interior_verts takes, for a patch whose boundary verts are about to move. '''
+    allowed = set(boundary_idxs) | set(interior_idxs)
+    neighbors, orig_co = {}, {}
+    for idx in interior_idxs:
+        bmv = bm.verts[idx]
+        orig_co[idx] = Vector(bmv.co)
+        # Weighted by original edge length to reduce fold-over
+        # Outside neighbors are left out so the patch can't leak
+        neighbors[idx] = [
+            (other.index, 1.0 / max((other.co - bmv.co).length, 1e-6))
+            for bme in bmv.link_edges
+            if (other := bme.other_vert(bmv)).index in allowed
+        ]
+    return {
+        'indices': list(interior_idxs),
+        'neighbors': neighbors,
+        'orig_co': orig_co,
+        'displacement': {idx: Vector((0.0, 0.0, 0.0)) for idx in interior_idxs},
+        'boundary_orig_co': boundary_orig_co,
+    }
+
+
 def relax_interior_verts(bm, interior, iterations):
     ''' Laplacian relaxation of a patch's interior verts as its boundary moves. '''
     indices = interior['indices']
@@ -885,6 +912,25 @@ def cumulative_lengths(cbs, segs):
     for seg in segs:
         cumul.append(cumul[-1] + segment_arc_length(cbs[seg]))
     return cumul
+
+
+def t_at_arc_frac(cbs, segs, cumul, frac):
+    ''' (segment, spline t) at a 0 to 1 fraction of arc length along segs, whose cumulative_lengths are cumul. '''
+    target = min(max(frac, 0.0), 1.0) * cumul[-1]
+    # On a boundary between two segments, the earlier segment wins
+    idx = min(max(bisect_left(cumul, target) - 1, 0), len(segs) - 1)
+    span = cumul[idx + 1] - cumul[idx]
+    local = min(max((target - cumul[idx]) / span, 0.0), 1.0) if span > 1e-9 else 0.0
+    seg = segs[idx]
+    return seg, seg + cbs[seg].approximate_t_at_arc_length_fraction(local)
+
+
+def ts_at_arc_fracs(cbs, fracs, segs=None):
+    ''' Spline t for each 0 to 1 fraction of arc length along segs, or along every segment. '''
+    # Not CubicBezierSpline.approximate_ts_at_intervals_uniform, which snaps to discrete ts and never returns t=0
+    segs = list(range(len(cbs))) if segs is None else list(segs)
+    cumul = cumulative_lengths(cbs, segs)
+    return [t_at_arc_frac(cbs, segs, cumul, frac)[1] for frac in fracs]
 
 
 def walk_free_run(start, step, nseg, cyclic, free_at_seg_p0, visited):

@@ -89,7 +89,7 @@ from . import versioning
 # Operator files need to be imported here in order to be registered, even if they are not used in this file
 from .rfoperators import (mesh_cleanup, mirror, pinning, reset_tool_settings, launch_browser, relax_selected, space_evenly,
     insert_diamond_junction, twist, rebuild_sources, separate_feature_regions, curve_edit, topo_rotate, info,
-    select)
+    select, fit_to_curve)
 from .rfoperators.apply_retopo_settings import RFOperator_ApplyRetopoSettings, RFOperator_RestoreRetopoSettings
 from .rfoperators.newtarget import RFCore_NewTarget_Cursor, RFCore_NewTarget_Active
 

@@ -49,7 +49,7 @@ from ..common.raycast import (
 )
 from ..common.curves import (
     QuadStripChainProvider, LoopStripChainProvider,
-    relax_interior_verts, cumulative_lengths, walk_free_run, toggle_hovered_handle,
+    relax_interior_verts, interior_relax_data, cumulative_lengths, t_at_arc_frac, walk_free_run, toggle_hovered_handle,
     branch_knot_arms,
 )
 from ..rfoverlay_base import RFOverlay_Base
@@ -466,18 +466,6 @@ def create_curve_edit_logic(idname : str, label : str, description : str, *,
             self.interior = None
             interior_bmv_indices = self.chain.get('interior_bmv_indices')
             if interior_bmv_indices:
-                allowed = set(self.chain['deform_bmv_indices']) | set(interior_bmv_indices)
-                neighbors = {}
-                orig_co = {}
-                for idx in interior_bmv_indices:
-                    bmv = self.bm.verts[idx]
-                    orig_co[idx] = Vector(bmv.co)
-                    # weighted by original edge length -- see relax_interior_verts
-                    neighbors[idx] = [
-                        (other.index, 1.0 / max((other.co - bmv.co).length, 1e-6))
-                        for bme in bmv.link_edges
-                        if (other := bme.other_vert(bmv)).index in allowed
-                    ]
                 # boundary verts' original positions, to turn their curve-driven
                 # positions into displacements each frame
                 boundary_orig_co = {
@@ -485,13 +473,9 @@ def create_curve_edit_logic(idname : str, label : str, description : str, *,
                     for idx in self.chain['deform_bmv_indices']
                     if idx in data
                 }
-                self.interior = {
-                    'indices': list(interior_bmv_indices),
-                    'neighbors': neighbors,
-                    'orig_co': orig_co,
-                    'displacement': { idx: Vector((0.0, 0.0, 0.0)) for idx in interior_bmv_indices },
-                    'boundary_orig_co': boundary_orig_co,
-                }
+                self.interior = interior_relax_data(
+                    self.bm, self.chain['deform_bmv_indices'], interior_bmv_indices, boundary_orig_co,
+                )
 
             self.grab = {
                 'mouse':   Vector(mouse),
@@ -1088,14 +1072,7 @@ def create_curve_edit_logic(idname : str, label : str, description : str, *,
                 if combined_frac is not None:
                     # keep this vert's proportional position within the free-knot
                     # run's CURRENT total arc length
-                    target = combined_frac * combined_cumul[-1]
-                    idx = 0
-                    while idx < len(combined_cumul) - 2 and target > combined_cumul[idx + 1]:
-                        idx += 1
-                    seg = self.combined_segs[idx]
-                    seg_span = max(combined_cumul[idx + 1] - combined_cumul[idx], 1e-9)
-                    local_frac = (target - combined_cumul[idx]) / seg_span
-                    t = seg + spline.cbs[seg].approximate_t_at_arc_length_fraction(local_frac)
+                    seg, t = t_at_arc_frac(spline.cbs, self.combined_segs, combined_cumul, combined_frac)
                 elif arc_frac is not None:
                     # track arc-length fraction, not raw t, so the reshaping segment
                     # doesn't bunch its verts up or spread them out

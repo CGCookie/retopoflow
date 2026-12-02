@@ -486,8 +486,23 @@ def get_boundary_strips_cycles(bmes : Sequence[BMEdge]) -> tuple[list[list[BMEdg
         bmes_set -= set(current_cycle)
         cycles += [current_cycle]
 
-    strips.sort(key=lambda strip:len(strip))
-    cycles.sort(key=lambda cycle:len(cycle))
+    # The walks above start wherever set iteration starts, which changes whenever the BMesh is rebuilt.
+    # Start each cycle at its lowest index vert and walk toward that vert's lower index neighbor.
+    for i, cycle in enumerate(cycles):
+        if len(cycle) < 3: continue
+        start = min((bmv for bme in cycle for bmv in bme.verts), key=lambda bmv: bmv.index)
+        start_bmes = [bme for bme in cycle if start in bme.verts]
+        if len(start_bmes) != 2: continue
+        first = min(start_bmes, key=lambda bme: bme_other_bmv(bme, start).index)
+        j = cycle.index(first)
+        cycle = cycle[j:] + cycle[:j]
+        if start in cycle[1].verts:
+            cycle = cycle[:1] + cycle[:0:-1]
+        cycles[i] = cycle
+
+    # Lowest vert index breaks ties between equal lengths
+    strips.sort(key=lambda strip: (len(strip), min(bmv.index for bme in strip for bmv in bme.verts)))
+    cycles.sort(key=lambda cycle: (len(cycle), min(bmv.index for bme in cycle for bmv in bme.verts)))
 
     # try to have strips point in the same direction
     for strip in strips:
