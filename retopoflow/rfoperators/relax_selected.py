@@ -28,8 +28,8 @@ from mathutils import Vector
 from ..rfglobals import RFGlobals
 from ..common.operator import OperatorPropertyWrapper, RFRegisterClass, hotkey_owns_context, hotkey_operator
 from ..common.interface import draw_expandable_enum
-from ..common.accel import SourceAccel
-from ..common.bmesh import get_falloff_verts
+from ..common.accel import EdgeMarkAccel, SourceAccel
+from ..common.bmesh import get_falloff_verts, is_bmedge_boundary
 from ..common.maths import point_to_bvec3
 from ..common.raycast import nearest_point_valid_sources
 from ..common.snapping import (
@@ -55,8 +55,14 @@ class RelaxSelected_Settings:
         ('SLIDE_EDGES',       'Slide Edges',      'Restrict vertex movement to be along their connected edges', 3),
     ]
 
+    precisions : list[tuple[str, str, str, int]] = [
+        ('FAST',  'Fast',  'Snap to the source on every early iteration and on fewer of the later ones, which move vertices the least', 0),
+        ('EXACT', 'Exact', 'Snap to the source after every iteration', 1),
+    ]
+
     iterations : int = 25
     shaping    : int = 1      # PRESERVE_VOLUME
+    precision  : int = 0      # FAST
 
 
 class RFOperator_RelaxSelected(RFRegisterClass, bpy.types.Operator):
@@ -86,11 +92,18 @@ class RFOperator_RelaxSelected(RFRegisterClass, bpy.types.Operator):
         description='Number of times to run the relax simulation. Higher is smoother and slower',
         min=1, max=100, default=25,
     )
+    precision: OperatorPropertyWrapper.enum(
+        RelaxSelected_Settings, 'precision',
+        name='Precision',
+        description='How often vertices snap to the source while relaxing',
+        items=RelaxSelected_Settings.precisions,
+        default='FAST',
+    )
     strength: FloatProperty(
         name='Strength',
         description='How far vertices move per iteration',
         subtype='FACTOR',
-        min=0.01, max=1.0, default=1,
+        min=0.01, max=2.0, default=1,
     )
     smooth_vertices: BoolProperty(
         name='Smooth Vertices',
@@ -231,7 +244,7 @@ class RFOperator_RelaxSelected(RFRegisterClass, bpy.types.Operator):
     # -------------------------------------------------------------------------
     mask_boundary: EnumProperty(
         name='Boundary',
-        description='How to handle boundary geometry',
+        description='How to handle mesh boundaries and the border of the selection',
         items=[
             ('INCLUDE', 'Include', 'Relax vertices regardless of being along boundary',              'SELECT_EXTEND',     2),
             ('SLIDE',   'Slide',   'Relax vertices along boundary, sliding along boundary edges',    'SNAP_MIDPOINT',     1),
@@ -351,6 +364,9 @@ class RFOperator_RelaxSelected(RFRegisterClass, bpy.types.Operator):
     def draw_snapping_props(self, context, layout, show_snap_to=True):
         if show_snap_to:
             draw_snap_to_props(self, context, layout, self.draw_warning)
+        # while Retopoflow runs, its sources are always snapped to
+        if not show_snap_to or self.snap_to != 'NONE':
+            layout.row().prop(self, 'precision', expand=True)
         if not show_snap_to or self.snap_to not in ('NONE', 'ORIGINAL_MESH'):
             draw_hard_surface_snapping(layout, context, self, guide_loops=True)
             # layout.prop(self, 'debug_select', text='Select') # highlight for debugging promoted / demoted
@@ -453,6 +469,32 @@ class RFOperator_RelaxSelected(RFRegisterClass, bpy.types.Operator):
 
         # Further filter by boundary, seams, sharps, creases, angle, pins, corners
         verts = logic.filter_verts(raw_verts)
+
+        # The border of a selected patch is masked like a mesh boundary.
+        # Proportional editing relaxes past the selection, so it has no border then.
+        if self.mask_boundary != 'INCLUDE' and not self.use_proportional_edit:
+            # edges between a selected and an unselected face
+            sel_border = [
+                bme for bme in logic.bm.edges
+                if not bme.hide and any(bmf.select for bmf in bme.link_faces) and not all(bmf.select for bmf in bme.link_faces)
+            ]
+            sel_border_verts = { bmv for bme in sel_border for bmv in bme.verts }
+            if self.mask_boundary == 'EXCLUDE':
+                verts -= sel_border_verts
+            elif sel_border:
+                # hold the patch's corners, matching is_bmvert_corner on mesh boundaries
+                for bmv in sel_border_verts:
+                    patch_faces = [bmf for bmf in bmv.link_faces if bmf.select]
+                    patch_edge_count = len({ bme for bmf in patch_faces for bme in bmf.edges if bmv in bme.verts })
+                    if patch_edge_count == 2 or (patch_edge_count == 4 and len(patch_faces) == 3):
+                        verts.discard(bmv)
+                mesh_boundary = [
+                    bme for bme in logic.bm.edges
+                    if is_bmedge_boundary(bme, logic.mirror, logic.mirror_threshold, logic.mirror_clip)
+                ]
+                logic.boundary_accel = EdgeMarkAccel.from_bmedges(mesh_boundary + sel_border)
+                logic.boundary_verts = logic.boundary_accel.verts
+
         if not verts:
             self.rf_report({'WARNING'}, 'Relax: no vertices remain after applying mask settings')
             return {'CANCELLED'}
@@ -480,7 +522,20 @@ class RFOperator_RelaxSelected(RFRegisterClass, bpy.types.Operator):
 
         # Use vert_strength and not pressure to keeps every algo within its stability bounds
         snap_unforced = bool(logic.sources) if rf_is_running else (self.snap_to != 'NONE')
-        logic.relax_verts(context, verts, vert_strength, iterations=self.iterations, snap_bvh=snap_bvh, snap_unforced_verts=snap_unforced)
+
+        # Fast mode snaps only on iterations 0, 1, 2, 4, 6, 9, 12, 16... and the last one
+        snap_steps = None
+        if self.precision == 'FAST':
+            snap_steps, step, snap_count = {self.iterations - 1}, 0, 0
+            while step < self.iterations:
+                snap_steps.add(step)
+                step += 1 + snap_count // 2
+                snap_count += 1
+
+        logic.relax_verts(
+            context, verts, vert_strength,
+            iterations=self.iterations, snap_bvh=snap_bvh, snap_unforced_verts=snap_unforced, snap_steps=snap_steps,
+        )
 
         # Volume preservation
         if preserve_volume and vol_before > 1e-6:

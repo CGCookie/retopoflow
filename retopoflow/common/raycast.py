@@ -358,6 +358,20 @@ def source_closest_point_on_mesh(obj : BObject, *args : ..., **kwargs : ...) -> 
     source_bvh_built.add(obj.name)
     return result
 
+def source_closest_points_on_mesh(obj : BObject, points : list, distances : list | None = None) -> list[GeometryQueryResult]:
+    ''' source_closest_point_on_mesh for many points. distances holds a max distance per point, inf for no limit. '''
+    cpom = obj.closest_point_on_mesh
+    try:
+        if distances is None:
+            results = [cpom(p) for p in points]
+        else:
+            results = [cpom(p) if d == math.inf else cpom(p, distance=d) for p, d in zip(points, distances)]
+    except RuntimeError:
+        has_faces_cache.pop(obj.name, None)  # stale: re-test faces on the next pass
+        return [GEOMETRY_QUERY_MISS] * len(points)
+    source_bvh_built.add(obj.name)
+    return results
+
 def has_nonuniform_scale(matrix_world : Matrix) -> bool:
     UNIFORM_SCALE_TOLERANCE = 1e-4
     sx, sy, sz = matrix_world.to_scale()

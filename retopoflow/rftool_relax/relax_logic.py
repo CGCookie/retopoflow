@@ -67,6 +67,7 @@ from ..common.raycast import (
     view_ray,
     source_ray_cast,
     source_closest_point_on_mesh,
+    source_closest_points_on_mesh,
     source_world_bvh,
     source_world_bounds,
     bounds_distance,
@@ -168,7 +169,8 @@ class Relax_Logic(FeatureRunsMixin):
     verts_kd : VertsKD                      # shared target tree from press, only correct for verts this stroke hasn't moved
     moved : MovedVerts                      # verts moved this stroke
     avg_edge_len_cache : dict[BMVert, float]
-    laplacian_cache : dict[BMVert, tuple[tuple[BMVert, ...], bool, float] | None]
+    link_indices_cache : dict[BMVert, tuple[int, ...]]    # bm.verts indices of each vert's edge neighbors
+    laplacian_cache : dict[BMVert, tuple[tuple[BMVert, ...], bool, float, tuple[int, ...]] | None]
     straighten_cache : dict[BMVert, tuple[bool, tuple[BMVert, ...], tuple[BMVert, ...], int] | None]
     straighten_loops_cache : dict[BMVert, tuple[tuple[BMVert, BMVert], ...] | None]
     loop_interp_cache : dict[BMVert, 'list[tuple] | None']
@@ -341,6 +343,7 @@ class Relax_Logic(FeatureRunsMixin):
         self.rf_options = rf_options if rf_options is not None else context.scene.retopoflow
 
         self.bm, self.em = get_bmesh_emesh(context, ensure_lookup_tables=True)
+        self.bm.verts.index_update()
         self.warned_limiting = False
 
         self.prev_position = {}
@@ -406,6 +409,7 @@ class Relax_Logic(FeatureRunsMixin):
         self.stickiness = getattr(snapping, 'source_edge_stickiness', 0.5) if self.source_edge_accel else 0.0
 
         self.avg_edge_len_cache = {}
+        self.link_indices_cache = {}
         self.laplacian_cache = {}
         self.straighten_cache = {}
         self.straighten_loops_cache = {}
@@ -599,7 +603,8 @@ class Relax_Logic(FeatureRunsMixin):
                     time_delta:float=1.0/60,
                     debug_print:bool=False,
                     snap_bvh:'BVHTree|None'=None,
-                    snap_unforced_verts:bool=False): #MARK: Relax core
+                    snap_unforced_verts:bool=False,
+                    snap_steps:'set[int]|None'=None): #MARK: Relax core
         # Brush-only parameters have fallbacks so non-brush callers can omit them
         relax = self.relax
         M = self.matrix_world
@@ -703,19 +708,28 @@ class Relax_Logic(FeatureRunsMixin):
         touched = np.zeros(len(verts_list), dtype=bool)  # rows with force applied or marked for snapping
         scalar_forces : dict[BMVert, Vector] = {}
 
-        # Row space shared by every batched algorithm
-        ext_verts = list(verts_list)
-        ext_row = dict(vert_row)
-        def ext_index(bmv):
-            ''' Assigns rows for neighbors and face corners outside of `verts`. '''
-            row = ext_row.get(bmv)
-            if row is None:
-                row = len(ext_verts)
-                ext_row[bmv] = row
-                ext_verts.append(bmv)
-            return row
+        # strength * weight_mult for each row of verts_list
+        strength_scale = np.fromiter((vert_strength[bmv] for bmv in verts_list), dtype=np.float64, count=len(verts_list)) * weight_mult
 
-        last_coords = None  # ext coords from the latest relax_3d gather. None when stale (RK4) or never gathered
+        # Row space shared by every batched algorithm. Rows past len(verts_list) hold neighbors and face corners outside of `verts`.
+        bm_verts = self.bm.verts
+        ext_verts = list(verts_list)
+        row_of_index = np.full(len(bm_verts), -1, dtype=np.intp)  # bm.verts index -> row, -1 when unassigned
+        row_of_index[np.fromiter((bmv.index for bmv in verts_list), dtype=np.intp, count=len(verts_list))] = np.arange(len(verts_list))
+        def ext_rows(indices):
+            ''' Rows for a list of bm.verts indices. Adds rows for verts outside of `verts`. '''
+            indices = np.asarray(indices, dtype=np.intp)
+            rows = row_of_index[indices]
+            missing = rows < 0
+            if missing.any():
+                new_indices = np.unique(indices[missing])
+                row_of_index[new_indices] = np.arange(len(ext_verts), len(ext_verts) + len(new_indices))
+                ext_verts.extend(bm_verts[i] for i in new_indices.tolist())
+                rows = row_of_index[indices]
+            return rows
+
+        # Coords of ext_verts. The snap pass updates the rows it writes. None when bmv.co changed some other way (RK4).
+        coords_cache = None
 
         def gather_ext_coords():
             flat : list[float] = []
@@ -783,7 +797,7 @@ class Relax_Logic(FeatureRunsMixin):
         #MARK: Sim algos
 
         def get_laplacian_data(bmv, laplacian_cache):
-            ''' (neighbors, is_boundary, 1/count) for verts laplacian applies to, else None. '''
+            ''' (neighbors, is_boundary, 1/count, neighbor indices) for verts laplacian applies to, else None. '''
             if bmv in laplacian_cache:
                 return laplacian_cache[bmv]
             link_edges = bmv.link_edges
@@ -805,7 +819,7 @@ class Relax_Logic(FeatureRunsMixin):
             if not neighbors:
                 laplacian_cache[bmv] = None
                 return None
-            laplacian_data = (neighbors, is_boundary, 1.0 / len(neighbors))
+            laplacian_data = (neighbors, is_boundary, 1.0 / len(neighbors), tuple(nb.index for nb in neighbors))
             laplacian_cache[bmv] = laplacian_data
             return laplacian_data
 
@@ -813,7 +827,7 @@ class Relax_Logic(FeatureRunsMixin):
             ''' Push verts towards the average of their neighbors. '''
             laplacian_data = get_laplacian_data(bmv, laplacian_cache)
             if laplacian_data is None: return
-            neighbors, is_boundary, nb_reciprocal = laplacian_data
+            neighbors, is_boundary, nb_reciprocal, _ = laplacian_data
 
             edge_proj_dir = None # slide snapped vertices along source edges
             if self.verts_near_source_edge and bmv in self.verts_near_source_edge:
@@ -883,26 +897,29 @@ class Relax_Logic(FeatureRunsMixin):
             ''' Flatten each vert's neighbor topology into index arrays once, then return the
             per-step force function that evaluates them all with numpy. None if no vert qualifies. '''
             bmvs : list[BMVert] = []
-            nbr_rows : list[int] = []
+            rows_list : list[int] = []
+            nbr_indices : list[int] = []
             counts_list : list[int] = []
             boundary_list : list[bool] = []
-            for bmv in verts_list:
-                laplacian_data = get_laplacian_data(bmv, self.laplacian_cache)
+            laplacian_cache = self.laplacian_cache
+            for row, bmv in enumerate(verts_list):
+                laplacian_data = get_laplacian_data(bmv, laplacian_cache)
                 if laplacian_data is None: continue
-                neighbors, is_boundary, _ = laplacian_data
+                _, is_boundary, _, nbr_ids = laplacian_data
                 bmvs.append(bmv)
-                nbr_rows.extend(ext_index(nb) for nb in neighbors)
-                counts_list.append(len(neighbors))
+                rows_list.append(row)
+                nbr_indices.extend(nbr_ids)
+                counts_list.append(len(nbr_ids))
                 boundary_list.append(is_boundary)
             if not bmvs: return None
 
             counts = np.array(counts_list, dtype=np.intp)
-            rows = np.array([vert_row[bmv] for bmv in bmvs], dtype=np.intp)
-            nbrs = np.array(nbr_rows, dtype=np.intp)
+            rows = np.array(rows_list, dtype=np.intp)
+            nbrs = ext_rows(nbr_indices)
             offsets = np.concatenate(([0], np.cumsum(counts[:-1])))  # reduceat group starts
             inv_counts = 1.0 / counts
             is_boundary = np.array(boundary_list, dtype=bool)
-            scale = np.array([vert_strength[bmv] * weight_mult for bmv in bmvs], dtype=np.float64)
+            scale = strength_scale[rows]
 
             def apply(coords):
                 avg = np.add.reduceat(coords[nbrs], offsets, axis=0) * inv_counts[:, None]
@@ -1027,22 +1044,25 @@ class Relax_Logic(FeatureRunsMixin):
             ''' Flatten the opposing-neighbor pairs of every interior quad vert once, then return
             the per-step force function. None if no vert qualifies. '''
             bmvs : list[BMVert] = []
-            pair_rows : list[tuple[int, int, int, int]] = []
-            for bmv in verts_list:
-                loops = get_straighten_loops(bmv, self.straighten_loops_cache)
+            rows_list : list[int] = []
+            pair_indices : list[int] = []
+            straighten_loops_cache = self.straighten_loops_cache
+            for row, bmv in enumerate(verts_list):
+                loops = get_straighten_loops(bmv, straighten_loops_cache)
                 if not loops: continue
                 (nb_a0, nb_b0), (nb_a1, nb_b1) = loops
                 bmvs.append(bmv)
-                pair_rows.append((ext_index(nb_a0), ext_index(nb_b0), ext_index(nb_a1), ext_index(nb_b1)))
+                rows_list.append(row)
+                pair_indices.extend((nb_a0.index, nb_b0.index, nb_a1.index, nb_b1.index))
             if not bmvs: return None
 
-            rows = np.array([vert_row[bmv] for bmv in bmvs], dtype=np.intp)
-            pairs = np.array(pair_rows, dtype=np.intp)
+            rows = np.array(rows_list, dtype=np.intp)
+            pairs = ext_rows(pair_indices).reshape(-1, 4)
             # Normals are frozen here. Nothing recomputes them inside the step loop.
             nrm_flat : list[float] = []
             for bmv in bmvs: nrm_flat.extend(bmv.normal)
             normals = np.array(nrm_flat, dtype=np.float64).reshape(len(bmvs), 3)
-            scale = np.array([vert_strength[bmv] * weight_mult for bmv in bmvs], dtype=np.float64)
+            scale = strength_scale[rows]
 
             def apply(coords):
                 co = coords[rows]
@@ -1103,8 +1123,8 @@ class Relax_Logic(FeatureRunsMixin):
                 bmv0, bmv1 = bme.verts
                 isl = vert_island[bmv0]
                 isl_list.append(island_index.setdefault(isl, len(island_index)))
-                v0_list.append(ext_index(bmv0))
-                v1_list.append(ext_index(bmv1))
+                v0_list.append(bmv0.index)
+                v1_list.append(bmv1.index)
                 for side, bmv in enumerate((bmv0, bmv1)):
                     row = vert_row.get(bmv)
                     rows_sides[side].append(row if row is not None else 0)
@@ -1113,8 +1133,8 @@ class Relax_Logic(FeatureRunsMixin):
                     if row is not None:
                         slots_by_vert.setdefault(bmv, []).append((side, ei))
 
-            v0_rows = np.array(v0_list, dtype=np.intp)
-            v1_rows = np.array(v1_list, dtype=np.intp)
+            v0_rows = ext_rows(v0_list)
+            v1_rows = ext_rows(v1_list)
             isl = np.array(isl_list, dtype=np.intp)
             isl_counts = np.bincount(isl, minlength=len(island_index)).astype(np.float64)
             rows_arr = tuple(np.array(rows, dtype=np.intp) for rows in rows_sides)
@@ -1322,7 +1342,7 @@ class Relax_Logic(FeatureRunsMixin):
                 grp['normals'].extend(bmf.normal)   # frozen; normals are stable for the whole call
                 face_edge_set = set(face_edges)
                 for slot, bmv in enumerate(face_verts):
-                    grp['vrows'].append(ext_index(bmv))
+                    grp['vrows'].append(bmv.index)
                     row = vert_row.get(bmv)
                     grp['srows'].append(row if row is not None else 0)
                     grp['scale'].append(vert_strength[bmv] * weight_mult if row is not None else 0.0)
@@ -1333,7 +1353,8 @@ class Relax_Logic(FeatureRunsMixin):
                         others = [bme.other_vert(bmv) for bme in bmv.link_edges if bme.is_boundary and bme in face_edge_set]
                         if others: special_other = others[0]
                     grp['special'].append(special_other is not None)
-                    grp['special_other'].append(ext_index(special_other) if special_other is not None else 0)
+                    # bmv itself is a placeholder index, masked out by 'special'
+                    grp['special_other'].append(special_other.index if special_other is not None else bmv.index)
                     if row is not None:
                         slots_by_vert.setdefault(bmv, []).append((k, face_local, slot))
             groups = {}
@@ -1341,18 +1362,26 @@ class Relax_Logic(FeatureRunsMixin):
                 face_count = len(grp['face_idx'])
                 groups[k] = (
                     np.array(grp['face_idx'], dtype=np.intp),
-                    np.array(grp['vrows'], dtype=np.intp).reshape(face_count, k),
+                    ext_rows(grp['vrows']).reshape(face_count, k),
                     np.array(grp['srows'], dtype=np.intp).reshape(face_count, k),
                     np.array(grp['scale'], dtype=np.float64).reshape(face_count, k),
                     np.array(grp['valid'], dtype=bool).reshape(face_count, k),
                     np.array(grp['normals'], dtype=np.float64).reshape(face_count, 3),
                     np.array(grp['special'], dtype=bool).reshape(face_count, k),
-                    np.array(grp['special_other'], dtype=np.intp).reshape(face_count, k),
+                    ext_rows(grp['special_other']).reshape(face_count, k),
                     2.0 * math.pi / k,   # corner angle spacing
                 )
 
             def apply(coords):
-                areas = np.fromiter((bmf.calc_area() for bmf in faces_list), dtype=np.float64, count=len(faces_list))
+                # Face area is half the length of the summed cross products of consecutive corners, same as bmf.calc_area()
+                areas = np.empty(len(faces_list), dtype=np.float64)
+                group_geometry = []
+                for face_idx, vrows, *_ in groups.values():
+                    co = coords[vrows]                        # (F,k,3)
+                    center = co.mean(axis=1)                  # face midpoint = vert average
+                    rel = co - center[:, None, :]
+                    areas[face_idx] = 0.5 * np.linalg.norm(np.cross(rel, np.roll(rel, -1, axis=1)).sum(axis=1), axis=1)
+                    group_geometry.append((co, center, rel))
                 per_vert_area = areas / vert_counts
                 # Average face area per island for the same reason as edges above.
                 island_avg = np.bincount(isl, weights=per_vert_area, minlength=len(isl_counts)) / isl_counts
@@ -1360,10 +1389,8 @@ class Relax_Logic(FeatureRunsMixin):
                 avg_sqrt_all = np.sqrt(avg_area_all)
                 near = self.verts_near_source_edge
 
-                for k, (face_idx, vrows, srows, scale, valid, normals, special, special_other, spacing) in groups.items():
-                    co = coords[vrows]                        # (F,k,3)
-                    center = co.mean(axis=1)                  # face midpoint = vert average
-                    rel = co - center[:, None, :]
+                for (k, group), (co, center, rel) in zip(groups.items(), group_geometry):
+                    face_idx, vrows, srows, scale, valid, normals, special, special_other, spacing = group
                     avg_area = avg_area_all[face_idx]
                     avg_sqrt = avg_sqrt_all[face_idx]
 
@@ -1613,13 +1640,12 @@ class Relax_Logic(FeatureRunsMixin):
 
         def relax_3d():
             #MARK: Add forces
-            nonlocal loop_interp_built, last_coords
+            nonlocal loop_interp_built, coords_cache
             reset_forces()
             if batch_forces:
-                coords = gather_ext_coords()
-                last_coords = coords
+                if coords_cache is None: coords_cache = gather_ext_coords()
                 for batch_fn in batch_forces:
-                    batch_fn(coords)
+                    batch_fn(coords_cache)
             if getattr(relax, 'algorithm_interpolate_loops', False) and not loop_interp_built:
                 build_loop_interpolation_runs()
                 loop_interp_built = True
@@ -1767,6 +1793,77 @@ class Relax_Logic(FeatureRunsMixin):
         if len(self.sources) == 1 and not clip_active and snap_bvh is None and source_xforms[0][3] is None:
             obj_s, M_s, Mi_s, *_ = self.sources[0]
             single_source = (obj_s, Mi_s @ M, Mi @ M_s)
+        Mi3_np = np.array(Mi.to_3x3(), dtype=np.float64)
+        Mit_np = np.array(Mi.translation, dtype=np.float64)
+
+        def nearest_on_sources(points_local, points_world):
+            ''' Nearest source point in world space for each row, plus whether one was found. Each point tries sources
+            nearest-bounds first and skips sources whose bounds are farther than its best hit, like the per-vert loop. '''
+            count = len(points_world)
+            hits = np.zeros((count, 3), dtype=np.float64)
+            best = np.full(count, inf, dtype=np.float64)
+            if not source_xforms: return hits, np.zeros(count, dtype=bool)
+            bounds = np.array([src[5] for src in source_xforms], dtype=np.float64)
+            gap = np.maximum(np.maximum(bounds[None, :, :3] - points_world[:, None, :], points_world[:, None, :] - bounds[None, :, 3:]), 0.0)
+            bounds_dist = np.sqrt((gap * gap).sum(axis=2))  # (points, sources)
+            order = np.argsort(bounds_dist, axis=1, kind='stable')
+            for rank in range(len(source_xforms)):
+                for s, (src_obj, to_src, src_to_world, world_tree, local_scale, _bounds) in enumerate(source_xforms):
+                    sel = np.nonzero((order[:, rank] == s) & (bounds_dist[:, s] <= best))[0]
+                    if not len(sel): continue
+                    limits = best[sel]
+                    if world_tree is not None:
+                        # Non-uniform scale: query in world space
+                        results = [
+                            world_tree.find_nearest(p) if d == inf else world_tree.find_nearest(p, d)
+                            for p, d in zip(points_world[sel].tolist(), limits.tolist())
+                        ]
+                        found = np.fromiter((r[0] is not None for r in results), dtype=bool, count=len(results))
+                        flat : list[float] = []
+                        for r in results: flat.extend(r[0] if r[0] is not None else (0.0, 0.0, 0.0))
+                        hit_w = np.array(flat, dtype=np.float64).reshape(-1, 3)
+                    else:
+                        to_src_np = np.array(to_src, dtype=np.float64)
+                        query = points_local[sel] @ to_src_np[:3, :3].T + to_src_np[:3, 3]
+                        results = source_closest_points_on_mesh(src_obj, query.tolist(), (limits * local_scale).tolist())
+                        found = np.fromiter((r[0] for r in results), dtype=bool, count=len(results))
+                        flat = []
+                        for r in results: flat.extend(r[1])
+                        to_world_np = np.array(src_to_world, dtype=np.float64)
+                        hit_w = np.array(flat, dtype=np.float64).reshape(-1, 3) @ to_world_np[:3, :3].T + to_world_np[:3, 3]
+                    if clip_active:
+                        for p0, p1, p2, p3 in clip_planes:
+                            found &= hit_w @ np.array((p0, p1, p2)) + p3 >= 0
+                    dist = np.linalg.norm(hit_w - points_world[sel], axis=1)
+                    better = found & (dist < limits)
+                    best[sel[better]] = dist[better]
+                    hits[sel[better]] = hit_w[better]
+            return hits, np.isfinite(best)
+
+        def clamp_to_mirror(co_orig, co_snapped):
+            ''' Move co_snapped onto each mirror plane it crossed from co_orig or that co_orig sits on, re-snapping as it goes. '''
+            co = Vector(co_snapped)
+            t = self.mirror_threshold
+            zero = {
+                'x': ('x' in self.mirror and (sign_threshold(co.x, t.x) != sign_threshold(co_orig.x, t.x) or sign_threshold(co_orig.x, t.x) == 0)),
+                'y': ('y' in self.mirror and (sign_threshold(co.y, t.y) != sign_threshold(co_orig.y, t.y) or sign_threshold(co_orig.y, t.y) == 0)),
+                'z': ('z' in self.mirror and (sign_threshold(co.z, t.z) != sign_threshold(co_orig.z, t.z) or sign_threshold(co_orig.z, t.z) == 0)),
+            }
+            # iteratively zero out the component
+            for _ in range(1000):
+                d = 0
+                if zero['x']: co.x, d = co.x * 0.95, max(abs(co.x), d)
+                if zero['y']: co.y, d = co.y * 0.95, max(abs(co.y), d)
+                if zero['z']: co.z, d = co.z * 0.95, max(abs(co.z), d)
+                co_world = M @ Vector((*co, 1.0))
+                co_world_snapped = nearest_point_valid_sources(context, point_to_bvec3(co_world), world=True, sources=self.sources, respect_clip_planes=True)
+                if not co_world_snapped: continue
+                co = Mi @ co_world_snapped
+                if d < 0.001: break  # break out if change was below threshold
+            if zero['x']: co.x = 0
+            if zero['y']: co.y = 0
+            if zero['z']: co.z = 0
+            return co
 
         #MARK: Batched forces
         # Each algorithm flattens its own topology into the shared row space and returns the
@@ -1783,20 +1880,24 @@ class Relax_Logic(FeatureRunsMixin):
         # reduceat per step instead of a per-vert edge scan.
         cap_batch = None
         cap_rows_list : list[int] = []
-        cap_nbrs_list : list[int] = []
+        cap_nbr_indices : list[int] = []
         cap_counts_list : list[int] = []
+        link_indices_cache = self.link_indices_cache
         for row, bmv in enumerate(verts_list):
-            link_edges = bmv.link_edges
-            if not link_edges: continue
+            link_ids = link_indices_cache.get(bmv)
+            if link_ids is None:
+                link_ids = tuple(bme.other_vert(bmv).index for bme in bmv.link_edges)
+                link_indices_cache[bmv] = link_ids
+            if not link_ids: continue
             cap_rows_list.append(row)
-            cap_counts_list.append(len(link_edges))
-            cap_nbrs_list.extend(ext_index(bme.other_vert(bmv)) for bme in link_edges)
+            cap_counts_list.append(len(link_ids))
+            cap_nbr_indices.extend(link_ids)
         if cap_rows_list:
             cap_counts = np.array(cap_counts_list, dtype=np.intp)
             cap_rows_arr = np.array(cap_rows_list, dtype=np.intp)
             cap_batch = (
                 cap_rows_arr,
-                np.array(cap_nbrs_list, dtype=np.intp),
+                ext_rows(cap_nbr_indices),
                 np.repeat(cap_rows_arr, cap_counts),  # self row per neighbor slot
                 np.concatenate(([0], np.cumsum(cap_counts[:-1]))),
                 1.0 / cap_counts,
@@ -1823,8 +1924,10 @@ class Relax_Logic(FeatureRunsMixin):
         if iterations is not None:
             steps = iterations
 
+        vert_normals = None  # normals of verts_list, gathered on the first step that skips snapping
         for i in range(steps):
             self.avg_edge_len_cache.clear()
+            skip_snap = snap_steps is not None and i not in snap_steps and (has_sources or snap_bvh is not None)
             # A brush frame re-derives the source context once. Non-brush callers run many
             # steps with no frame in between, so they still refresh every step.
             if i == 0 or not is_brush_call:
@@ -1835,8 +1938,10 @@ class Relax_Logic(FeatureRunsMixin):
                 original = np.array(orig_flat, dtype=np.float64).reshape(len(verts_list), 3)
 
                 def set_all_cos(cos):
+                    nonlocal coords_cache
                     for row, bmv in zip(cos, verts_list):
                         bmv.co = Vector(row)
+                    coords_cache = None
 
                 strength = strength_base
                 relax_3d()
@@ -1862,7 +1967,6 @@ class Relax_Logic(FeatureRunsMixin):
                 touched[:] = True
                 set_all_cos(original)
                 #set_all_cos(original + displace_arr)
-                last_coords = None  # k4's gather was at perturbed positions so the snap pass must re-gather
 
             else:
                 relax_3d()
@@ -1902,7 +2006,7 @@ class Relax_Logic(FeatureRunsMixin):
             if snap_unforced_verts:
                 touched[:] = True
 
-            # Snap-vert positions come from the coords relax_3d already gathered this step
+            # Snap-vert positions come from coords_cache
             # Average edge lengths for the distance cap come from one reduceat over the full-neighbor topology
             snap_rows = np.nonzero(touched)[0]
             snap_bmvs = [verts_list[row] for row in snap_rows.tolist()]
@@ -1911,7 +2015,8 @@ class Relax_Logic(FeatureRunsMixin):
             for bmv in snap_bmvs:
                 if bmv not in prev_position: prev_position[bmv] = Vector(bmv.co)
             cap_edges = relax.algorithm_max_distance_edges
-            coords_now = last_coords if last_coords is not None else gather_ext_coords()
+            if coords_cache is None: coords_cache = gather_ext_coords()
+            coords_now = coords_cache
             cos_arr = coords_now[snap_rows]
             avg_full = np.full(len(verts_list), inf, dtype=np.float64)
             if cap_batch is not None:
@@ -1981,16 +2086,32 @@ class Relax_Logic(FeatureRunsMixin):
                 avg_len_list = avg_len_snap.tolist()
                 # brush falloff for the source-feature thresholds, for all snap verts at once
                 bv_world = cos_arr @ M3_np.T + Mt_np
-                falloff_list = np.clip(
-                    1.0 - np.linalg.norm(bv_world - center_np, axis=1) / radius3D, 0.0, 1.0,
-                ).tolist()
+                falloff_arr = np.clip(1.0 - np.linalg.norm(bv_world - center_np, axis=1) / radius3D, 0.0, 1.0)
+                falloff_list = falloff_arr.tolist()
 
             update_to = {}
             near_source = self.verts_near_source_edge
             promoted_verts = self.promoted_loop_verts
             demoted_verts = self.demoted_verts
             stickiness_val = self.stickiness
-            for snap_i, bmv in enumerate(snap_bmvs):
+
+            # Verts on slide masks, near a source feature, or promoted/demoted go through the per-vert loop.
+            # The rest use the batched snap below it.
+            needs_loop = np.zeros(snap_count, dtype=bool)
+            if slide_edges_opt or opt_draw_net:
+                needs_loop[:] = True
+            else:
+                snap_of_row = np.full(len(verts_list), -1, dtype=np.intp)
+                snap_of_row[snap_rows] = np.arange(snap_count)
+                loop_vert_sets = [slide_verts for slide_verts, _ in slide_accels]
+                if stickiness_active: loop_vert_sets += [near_source, promoted_verts, demoted_verts]
+                for vert_set in loop_vert_sets:
+                    if not vert_set: continue
+                    set_snap_idx = snap_of_row[[vert_row[bmv] for bmv in vert_set if bmv in vert_row]]
+                    needs_loop[set_snap_idx[set_snap_idx >= 0]] = True
+
+            for snap_i in np.nonzero(needs_loop)[0].tolist():
+                bmv = snap_bmvs[snap_i]
                 co : Vector = Vector(newco_arrs[snap_i])
                 displace_vec : 'Vector | None' = None  # materialized only by the paths that need it
                 disp_len : float = dists_list[snap_i]
@@ -2223,35 +2344,84 @@ class Relax_Logic(FeatureRunsMixin):
                                 co_local_snapped = Mi @ p_vec
 
                 if self.mirror:
-                    co_orig = bmv.co
-                    co = Vector(co_local_snapped)
-                    t = self.mirror_threshold
-                    zero = {
-                        'x': ('x' in self.mirror and (sign_threshold(co.x, t.x) != sign_threshold(co_orig.x, t.x) or sign_threshold(co_orig.x, t.x) == 0)),
-                        'y': ('y' in self.mirror and (sign_threshold(co.y, t.y) != sign_threshold(co_orig.y, t.y) or sign_threshold(co_orig.y, t.y) == 0)),
-                        'z': ('z' in self.mirror and (sign_threshold(co.z, t.z) != sign_threshold(co_orig.z, t.z) or sign_threshold(co_orig.z, t.z) == 0)),
-                    }
-                    # iteratively zero out the component
-                    for _ in range(1000):
-                        d = 0
-                        if zero['x']: co.x, d = co.x * 0.95, max(abs(co.x), d)
-                        if zero['y']: co.y, d = co.y * 0.95, max(abs(co.y), d)
-                        if zero['z']: co.z, d = co.z * 0.95, max(abs(co.z), d)
-                        co_world = M @ Vector((*co, 1.0))
-                        co_world_snapped = nearest_point_valid_sources(context, point_to_bvec3(co_world), world=True, sources=self.sources, respect_clip_planes=True)
-                        if not co_world_snapped: continue
-                        co = Mi @ co_world_snapped
-                        if d < 0.001: break  # break out if change was below threshold
-                    if zero['x']: co.x = 0
-                    if zero['y']: co.y = 0
-                    if zero['z']: co.z = 0
-                    co_local_snapped = co
+                    co_local_snapped = clamp_to_mirror(bmv.co, co_local_snapped)
 
                 update_to[bmv] = co_local_snapped
                 # self.rfcontext.snap_vert(bmv)
 
+            #MARK: Batched snap
+            # Fast numpy path for all verts that don't need special handling
+            plain_idx = np.nonzero(~needs_loop)[0]
+            if len(plain_idx):
+                if skip_snap:
+                    # Move in the vert's tangent plane so it stays near the surface until the next snap step
+                    if vert_normals is None:
+                        nrm_flat : list[float] = []
+                        for bmv in verts_list: nrm_flat.extend(bmv.normal)
+                        vert_normals = np.array(nrm_flat, dtype=np.float64).reshape(len(verts_list), 3)
+                    plain_vec = vec_arrs[plain_idx]
+                    plain_nrm = vert_normals[snap_rows[plain_idx]]
+                    plain_new = cos_arr[plain_idx] + plain_vec - plain_nrm * np.einsum('ij,ij->i', plain_vec, plain_nrm)[:, None]
+                    plain_write = np.ones(len(plain_idx), dtype=bool)
+                else:
+                    plain_co = newco_arrs[plain_idx]
+                    plain_world = plain_co @ M3_np.T + Mt_np
+                    hit_world, has_hit = nearest_on_sources(plain_co, plain_world)
+                    if snap_bvh is not None and not has_hit.all():
+                        # Reproject-shape fallback, same as the per-vert loop
+                        for j in np.nonzero(~has_hit)[0].tolist():
+                            hit_loc = snap_bvh.find_nearest(Vector(plain_world[j]))[0]
+                            if hit_loc:
+                                hit_world[j] = hit_loc
+                                has_hit[j] = True
+                    plain_new = np.where(has_hit[:, None], hit_world @ Mi3_np.T + Mit_np, plain_co)
+                    # With sources present a vert that failed to project stays put
+                    plain_write = has_hit if has_sources else np.ones(len(plain_idx), dtype=bool)
+
+                    if stickiness_active:
+                        # Neutral verts snap to a nearby feature when moving toward it
+                        avg_plain = avg_len_snap[plain_idx]
+                        approach_idx = np.nonzero(plain_write & np.isfinite(avg_plain) & (avg_plain > 0))[0]
+                        if len(approach_idx):
+                            thresholds = (source_snap_radius(
+                                avg_plain[approach_idx] * self.scale_avg,
+                                use_fixed=self.source_use_fixed, fixed_distance=self.source_fixed_distance, avg_edge_factor=self.source_sharp_proximity,
+                            ) * falloff_arr[plain_idx[approach_idx]]).tolist()
+                            approach_world = plain_world[approach_idx].tolist()
+                            approach_disp = (vec_arrs[plain_idx[approach_idx]] @ M3_np.T).tolist()
+                            for j, threshold, co_world, disp_world in zip(approach_idx.tolist(), thresholds, approach_world, approach_disp):
+                                co_world_pt = Vector(co_world)
+                                closest_result = self.closest_on_own_run(snap_bmvs[plain_idx[j]], co_world_pt)
+                                if not closest_result: continue
+                                p_vec = Vector(closest_result[0])
+                                to_edge_w = p_vec - co_world_pt
+                                if to_edge_w.length <= threshold and (to_edge_w.length < 1e-8 or Vector(disp_world).dot(to_edge_w) > 0):
+                                    plain_new[j] = Mi @ p_vec
+
+                if self.mirror:
+                    # clamp_to_mirror only changes verts that cross or sit on a mirror plane, so test those in numpy first
+                    t = self.mirror_threshold
+                    plain_orig = cos_arr[plain_idx]
+                    on_mirror = np.zeros(len(plain_idx), dtype=bool)
+                    for axis, axis_name in enumerate('xyz'):
+                        if axis_name not in self.mirror: continue
+                        sign_orig = np.where(np.abs(plain_orig[:, axis]) <= t[axis], 0.0, np.sign(plain_orig[:, axis]))
+                        sign_new = np.where(np.abs(plain_new[:, axis]) <= t[axis], 0.0, np.sign(plain_new[:, axis]))
+                        on_mirror |= (sign_new != sign_orig) | (sign_orig == 0)
+                    for j in np.nonzero(on_mirror & plain_write)[0].tolist():
+                        plain_new[j] = clamp_to_mirror(snap_bmvs[plain_idx[j]].co, Vector(plain_new[j]))
+
+                # Round to bmv.co's single precision so coords_now matches what was written
+                write_rows = snap_rows[plain_idx[plain_write]]
+                write_cos = plain_new[plain_write].astype(np.float32)
+                for row, co in zip(write_rows.tolist(), write_cos.tolist()):
+                    verts_list[row].co = co
+                coords_now[write_rows] = write_cos
+
             for (bmv, co) in update_to.items():
                 bmv.co = co
+            if update_to:
+                coords_now[[vert_row[bmv] for bmv in update_to]] = [tuple(co) for co in update_to.values()]
             # self.rfcontext.update_verts_faces(displace)
 
         # Hard snap once per relax_verts call, outside the per-step loop.
