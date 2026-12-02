@@ -137,6 +137,16 @@ class RF_Prefs(AddonPreferences):
         description='Show selected vertex and edge counts in the viewport',
         default=True,
     )
+    context_menu_position: bpy.props.EnumProperty(
+        name='Context Menu',
+        description="Where the Retopoflow submenu appears in Edit Mode's right-click context menu",
+        items=(
+            ('TOP', "Top", "Show the Retopoflow submenu at the top of the context menu"),
+            ('BOTTOM', "Bottom", "Show the Retopoflow submenu at the bottom of the context menu"),
+            ('NONE', "Hidden", "Do not show the Retopoflow submenu in the context menu"),
+        ),
+        default='TOP',
+    )
     #endregion
 
     """ Hotkeys """

@@ -66,3 +66,7 @@ def draw_ui_options(context, layout):
     col2.prop(prefs, 'expand_mirror', text='Mirror Axes')
     col2.prop(prefs, 'expand_offset', text='Overlay Offset')
     col2.prop(prefs, 'expand_tools', text='Tools')
+
+    if context.space_data.type != 'VIEW_3D':
+        col.separator()
+        col.prop(prefs, 'context_menu_position')

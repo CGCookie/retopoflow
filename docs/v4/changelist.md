@@ -4,11 +4,16 @@ This document contains details about what has changed in Retopoflow in version 4
 
 ### 4.2.3
 
+- Added Fit to Curve operator to Retopoflow context menu
+    - Moves selected edge loops, face loops, and patch boundaries towards their best fit curves
+- Added preference to disable the Retopoflow context menu
 - Added Bevel Weight to Tweak and Relax masking options
+- Relax performance was improved a bit
 - Sources can now be cached when entering Retopoflow instead of on the first stroke
 - Source caching was sped up a bit
 - Fixed issue with the Tweak Brush in large scenes with a close near clip plane
 - Fixed issue with snapping when an object is close behind in perspective view
+- Fixed issue with a couple non-preference settings showing up in the preferences
 
 ### 4.2.2
 

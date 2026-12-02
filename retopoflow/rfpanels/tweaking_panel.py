@@ -64,6 +64,8 @@ def draw_active_tool_options(context, layout):
 
 def draw_tweak_brush_options(context : Context, layout : UILayout):
     # Lets quick-switch users adjust the Tweak brush without leaving the tool they are in.
+    if context.area.type == 'PREFERENCES': return
+
     from ..rftool_tweak.tweak import draw_tweak_options
     ws = context.workspace
     # The active tool reference is just a handy RNA pointer to draw the properties against;
@@ -91,10 +93,10 @@ def draw_tweaking_options(context : Context, layout : UILayout):
 
     draw_active_tool_options(context, layout)
 
-    header, panel = layout.panel(idname='RF_transform', default_closed=False)
-    header.label(text='Transform')
-    if panel:
-        if context.area.type != 'PREFERENCES':
+    if context.area.type != 'PREFERENCES':
+        header, panel = layout.panel(idname='RF_transform', default_closed=False)
+        header.label(text='Transform')
+        if panel:
             panel.row(heading='Auto Merge').prop(context.scene.tool_settings, 'use_mesh_automerge', text='Enable', toggle=False)
             col = panel.column()
             col.enabled = context.scene.tool_settings.use_mesh_automerge
@@ -105,7 +107,7 @@ def draw_tweaking_options(context : Context, layout : UILayout):
                 col.prop(context.scene.tool_settings, 'double_threshold', text='Other')
 
     _, tool_props = _active_rftool(context)
-    if hasattr(tool_props, 'show_curve_handles'):
+    if context.area.type != 'PREFERENCES' and hasattr(tool_props, 'show_curve_handles'):
         header, panel = layout.panel(idname='RF_curve_handles', default_closed=False)
         curve_props = context.scene.retopoflow.curve_handles
         header.use_property_split = False
@@ -116,8 +118,12 @@ def draw_tweaking_options(context : Context, layout : UILayout):
             sub.prop(curve_props, 'curve_handle_density', text='Density')
             sub.prop(curve_props, 'curve_corner_angle')
 
-    header, panel = layout.panel(idname='RF_selection', default_closed=True)
-    header.label(text='Selection')
+    # Selection is the only section in the preferences, so skip the subpanel there
+    if context.area.type == 'PREFERENCES':
+        panel = layout
+    else:
+        header, panel = layout.panel(idname='RF_selection', default_closed=True)
+        header.label(text='Selection')
     if panel:
         col = panel.column()
         col.prop(props, 'tweaking_distance', text='Distance')

@@ -21,6 +21,7 @@ Created by Jonathan Denning, Jonathan Lampel
 
 import bpy
 from bpy.types import Menu
+from ..preferences import RF_Prefs
 
 
 class RF_MT_ContextMenu(Menu):
@@ -41,16 +42,25 @@ class RF_MT_ContextMenu(Menu):
         layout.operator("retopoflow.adjust_segment_count", text="Adjust Loop Count")
 
 
-def draw_context_menu_items(self, context):
+def draw_context_menu_top(self, context):
+    if RF_Prefs.get_prefs(context).context_menu_position != 'TOP': return
     self.layout.menu(RF_MT_ContextMenu.bl_idname)
     self.layout.separator()
 
 
+def draw_context_menu_bottom(self, context):
+    if RF_Prefs.get_prefs(context).context_menu_position != 'BOTTOM': return
+    self.layout.separator()
+    self.layout.menu(RF_MT_ContextMenu.bl_idname)
+
+
 def register():
     bpy.utils.register_class(RF_MT_ContextMenu)
-    bpy.types.VIEW3D_MT_edit_mesh_context_menu.prepend(draw_context_menu_items)
+    bpy.types.VIEW3D_MT_edit_mesh_context_menu.prepend(draw_context_menu_top)
+    bpy.types.VIEW3D_MT_edit_mesh_context_menu.append(draw_context_menu_bottom)
 
 
 def unregister():
-    bpy.types.VIEW3D_MT_edit_mesh_context_menu.remove(draw_context_menu_items)
+    bpy.types.VIEW3D_MT_edit_mesh_context_menu.remove(draw_context_menu_top)
+    bpy.types.VIEW3D_MT_edit_mesh_context_menu.remove(draw_context_menu_bottom)
     bpy.utils.unregister_class(RF_MT_ContextMenu)
