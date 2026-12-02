@@ -79,16 +79,18 @@ def sharp_angle_indices(cos, n, cyclic, sharp_angle):
     }
 
 
-def max_dev_index(cos, ka, kb, n):
+def max_dev_index(cos, ka, kb, n, prefer=None):
     ''' Index in (ka, kb), an extended index range where kb may be >= n for a cyclic wrap,
     whose vert has max perpendicular distance from chord cos[ka]-cos[kb].
-    This is the local extreme of that run. Returns None if there's no interior point. '''
+    This is the local extreme of that run. Returns None if there's no interior point.
+    On a tie, returns the index of vert prefer when it's in the run. '''
     if kb - ka < 2:
         return None
     p0, p1 = Vector(cos[ka % n]), Vector(cos[kb % n])
     seg = p1 - p0
     seg_len2 = seg.length_squared
     best_k, best_d = None, -1.0
+    prefer_k, prefer_d = None, -1.0
     for kk in range(ka + 1, kb):
         p = Vector(cos[kk % n])
         if seg_len2 < 1e-12:
@@ -98,6 +100,11 @@ def max_dev_index(cos, ka, kb, n):
             d = (p - (p0 + t * seg)).length
         if d > best_d:
             best_d, best_k = d, kk
+        if kk % n == prefer:
+            prefer_k, prefer_d = kk, d
+    # Mesh coords are single precision, so near-equal counts as a tie
+    if prefer_k is not None and prefer_d >= best_d * (1 - 1e-5):
+        return prefer_k
     return best_k
 
 
@@ -116,7 +123,8 @@ def snap_to_local_extreme(cos, knots, n, locked, iterations=2):
             kb = knots[(idx + 1) % m]
             if idx == 0: ka -= n
             if idx == m - 1: kb += n
-            best = max_dev_index(cos, ka, kb, n)
+            # Moving on a tie could put two knots on one vert and lose a corner
+            best = max_dev_index(cos, ka, kb, n, prefer=k)
             if best is None: continue
             new_k = best % n
             if new_k != k: changed = True
@@ -183,13 +191,23 @@ def derive_centerline_knots(coords, *, cyclic, bend_tolerance_factor, sharp_angl
     tol = max(stroke_length * bend_tolerance_factor, 1e-6)
 
     sharp_indices = sharp_angle_indices(coords, n, cyclic, sharp_angle) | (set(forced_sharp_indices) & set(range(n)))
-    seed = ({0, n - 1} if not cyclic else set()) | sharp_indices
-    corners = rdp_corner_indices(
-        coords, tol,
-        seed_indices=seed,
-        min_spacing=stroke_length * CORNER_MIN_SPACING_FACTOR,
-        force_endpoints=not cyclic,
-    )
+    if cyclic:
+        # Open the loop at the vert farthest from its center, so the seam is a real extreme and not wherever index 0 is
+        center = sum((Vector(co) for co in coords), Vector()) / n
+        start = max(range(n), key=lambda k: ((Vector(coords[k]) - center).length_squared, -k))
+        opened = [Vector(coords[(start + k) % n]) for k in range(n + 1)]
+        corners = rdp_corner_indices(
+            opened, tol,
+            seed_indices={(k - start) % n for k in sharp_indices},
+            min_spacing=stroke_length * CORNER_MIN_SPACING_FACTOR,
+        )
+        corners = sorted({(k + start) % n for k in corners})
+    else:
+        corners = rdp_corner_indices(
+            coords, tol,
+            seed_indices={0, n - 1} | sharp_indices,
+            min_spacing=stroke_length * CORNER_MIN_SPACING_FACTOR,
+        )
 
     # Snap each (non-endpoint, non-sharp) corner to the point of max RDP deviation
     # from the chord between its own immediate neighbors.
@@ -204,7 +222,7 @@ def derive_centerline_knots(coords, *, cyclic, bend_tolerance_factor, sharp_angl
     if cyclic and len(knots) < 2:
         # ensure enough knots around a smooth loop to capture its shape
         step = max(1, n // 4)
-        knots = sorted(set(knots) | set(range(0, n, step)))
+        knots = sorted(set(knots) | {(start + k) % n for k in range(0, n, step)})
 
     knots = insert_auto_knots(coords, knots, n, cyclic, stroke_length, tol)
     return knots, corner_set

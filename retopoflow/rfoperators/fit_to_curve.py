@@ -98,6 +98,74 @@ def fit_chain_cos(cos, *, cyclic, bend_tolerance_factor, sharp_angle, forced_sha
     return new_cos
 
 
+def quad_grid(bm, boundary_idxs, interior_idxs):
+    ''' Rows of vert indices when the outline and its interior form a grid of quads, else None. '''
+    inside = set(boundary_idxs) | set(interior_idxs)
+    faces = {
+        bmf for idx in inside for bmf in bm.verts[idx].link_faces
+        if bmf.select and all(bmv.index in inside for bmv in bmf.verts)
+    }
+    if any(len(bmf.verts) != 4 for bmf in faces):
+        return None
+    counts = dict.fromkeys(inside, 0)
+    for bmf in faces:
+        for bmv in bmf.verts:
+            counts[bmv.index] += 1
+    # Grid corners touch one face, other outline verts two, interior verts four
+    corners = [i for i, idx in enumerate(boundary_idxs) if counts[idx] == 1]
+    if len(corners) != 4 or any(counts[idx] not in (1, 2) for idx in boundary_idxs):
+        return None
+    if any(counts[idx] != 4 for idx in interior_idxs):
+        return None
+    n = len(boundary_idxs)
+    sides = [[boundary_idxs[k % n] for k in range(a, b + 1)] for a, b in zip(corners, corners[1:] + [corners[0] + n])]
+    if len(sides[0]) != len(sides[2]) or len(sides[1]) != len(sides[3]):
+        return None
+
+    # Step across one row of faces at a time, starting from the first side
+    rows = [sides[0]]
+    used = set()
+    for _ in range(len(sides[1]) - 1):
+        row = rows[-1]
+        nxt = [None] * len(row)
+        for i in range(len(row) - 1):
+            a, b = bm.verts[row[i]], bm.verts[row[i + 1]]
+            bme = next((bme for bme in a.link_edges if bme.other_vert(a) == b), None)
+            bmf = bme and next((bmf for bmf in bme.link_faces if bmf in faces and bmf not in used), None)
+            if not bmf:
+                return None
+            used.add(bmf)
+            vs = list(bmf.verts)
+            ia, ib = vs.index(a), vs.index(b)
+            step = ia - ib  # Direction from b to a
+            up_a, up_b = vs[(ia + step) % 4].index, vs[(ib - step) % 4].index
+            if nxt[i] not in (None, up_a):
+                return None
+            nxt[i], nxt[i + 1] = up_a, up_b
+        rows.append(nxt)
+    if rows[-1] != sides[2][::-1] or len(used) != len(faces):
+        return None
+    return rows
+
+
+def grid_interior_offsets(grid, orig_cos, offsets):
+    ''' Offsets for the interior verts of grid, blended across rows and columns from the outline's offsets. '''
+    # Coons patch on the offsets, with each vert's parameters from its original spacing along its row and column
+    K, M = len(grid) - 1, len(grid[0]) - 1
+    D = [[offsets.get(idx, Vector()) for idx in row] for row in grid]
+    us = [chord_fracs([orig_cos[idx] for idx in row], False) for row in grid]
+    vs = [chord_fracs([orig_cos[grid[j][i]] for j in range(K + 1)], False) for i in range(M + 1)]
+    result = {}
+    for j in range(1, K):
+        for i in range(1, M):
+            u, v = us[j][i], vs[i][j]
+            result[grid[j][i]] = (
+                (1 - v) * D[0][i] + v * D[K][i] + (1 - u) * D[j][0] + u * D[j][M]
+                - ((1 - u) * (1 - v) * D[0][0] + u * (1 - v) * D[0][M] + (1 - u) * v * D[K][0] + u * v * D[K][M])
+            )
+    return result
+
+
 def full_strength_moves(bm, chains, *, bend_tolerance_factor, sharp_angle, spacing):
     ''' Fit each (spec, pinned) chain at full strength. Returns [(vert index, original co, offset), ...]
     and leaves the verts at their full-strength positions. '''
@@ -114,17 +182,28 @@ def full_strength_moves(bm, chains, *, bend_tolerance_factor, sharp_angle, spaci
         if new_cos is None:
             continue
 
-        # A loop around selected faces uses interpolation for interior verts
-        # Built before any vert moves, since neighbor weights use the original edge lengths
-        interior = None
+        # Interior verts blend across a quad grid, else relax
+        # Built before any vert moves, since both use the original positions
+        interior, grid = None, None
         if spec.interior_bmv_indices:
             orig_cos = {idx: Vector(co) for idx, co in zip(idxs, cos)}
-            interior = interior_relax_data(bm, idxs, spec.interior_bmv_indices, orig_cos)
+            grid = quad_grid(bm, idxs, spec.interior_bmv_indices)
+            if grid:
+                orig_cos.update((idx, bm.verts[idx].co.copy()) for idx in spec.interior_bmv_indices)
+            else:
+                interior = interior_relax_data(bm, idxs, spec.interior_bmv_indices, orig_cos)
 
+        offsets = {}
         for i, (idx, co) in enumerate(zip(idxs, new_cos)):
             if co is not None and i not in pinned:
                 bm.verts[idx].co = co
-                moves.append((idx, Vector(cos[i]), co - cos[i]))
+                offsets[idx] = co - cos[i]
+                moves.append((idx, Vector(cos[i]), offsets[idx]))
+
+        if grid:
+            for idx, offset in grid_interior_offsets(grid, orig_cos, offsets).items():
+                bm.verts[idx].co = orig_cos[idx] + offset
+                moves.append((idx, orig_cos[idx], offset))
 
         if interior:
             relax_interior_verts(bm, interior, 50)

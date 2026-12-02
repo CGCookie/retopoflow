@@ -49,10 +49,14 @@ class RFProps_CurveHandles(bpy.types.PropertyGroup):
 
     @property
     def bend_tolerance_factor(self) -> float:
-        '''Proportionally maps curve_handle_density to the bend tolerance factor passed to rdp_corner_indices'''
-        t = map_range(clamp(self.curve_handle_density, 0.1, 1.0), 0.1, 1.0, 0.0, 1.0)
-        lo, hi = 0.5, 0.01  # lo = few control points, hi = more
-        return lo * (hi / lo) ** t
+        return bend_tolerance_from_density(self.curve_handle_density)
+
+
+def bend_tolerance_from_density(density : float) -> float:
+    '''Proportionally maps a curve handle density to the bend tolerance factor passed to rdp_corner_indices'''
+    t = map_range(clamp(density, 0.1, 1.0), 0.1, 1.0, 0.0, 1.0)
+    lo, hi = 0.5, 0.01  # lo = few control points, hi = more
+    return lo * (hi / lo) ** t
 
 
 def register():
