@@ -71,7 +71,7 @@ class RFOperator_RelaxSelected(RFRegisterClass, bpy.types.Operator):
     bl_description = "Relax the selected vertices using the Retopoflow relax algorithm"
     bl_space_type = "VIEW_3D"
     bl_region_type = "TOOLS"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options = {'REGISTER', 'UNDO', 'PRESET'}
 
     rf_label = "Relax Selected Vertices"
 
