@@ -252,11 +252,11 @@ class RFOperator_FitToCurve(RFRegisterClass, bpy.types.Operator):
         name='Spacing',
         description='How vertices are spaced along the curve',
         items=[
-            ('EVEN', 'Even', 'Space vertices evenly between corners'),
-            ('SHAPE', 'Shape', 'Place vertices where they best capture the shape of the curve, closer together on tight bends'),
             ('KEEP', 'Keep', 'Keep the relative spacing of the vertices'),
+            ('EVEN', 'Even', 'Space vertices evenly between corners'),
+            ('SHAPE', 'Shape', 'Place vertices where they best support the shape of the curve'),
         ],
-        default='EVEN',
+        default='KEEP',
     )
 
     @classmethod
