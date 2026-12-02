@@ -452,23 +452,19 @@ class Tweak_Logic(SourceSnapMixin):
         return False
 
 
-    def elect_nudge_loop(self, context, delta: Vector):
-        ''' Score each screen-space edge by proximity to the mouse AND parallelism with the
-        stroke direction, then walk its full loop.  Calling on the first meaningful mouse
-        movement ensures stroke direction is known, so the right loop is chosen even when
-        the user starts on a vertex shared by multiple loops. '''
+    def elect_nudge_loop(self, context, stroke_2d: Vector):
+        ''' Pick the edge nearest the press point that runs across the stroke, then walk its full loop.
+        stroke_2d is the screen displacement from the press point. '''
         self.nudge_loop_verts = set()
         rgn, r3d = context.region, context.region_data
         M = self.matrix_world
         mouse_2d = self.mouse
-        stroke_dir_2d = delta.normalized()
+        stroke_dir_2d = stroke_2d.normalized()
         self.nudge_stroke_dir_2d = stroke_dir_2d  # lock direction for the whole stroke
 
-        # Score: (1 - parallelism with stroke) / (screen-space distance to edge + 1).
-        # High score = edge runs perpendicular to stroke AND is close to the mouse.
-        # Perpendicular edges are the cross-edges whose loop runs parallel to the stroke direction.
+        # Only edges more than 45° off the stroke count, so the walked loop runs across the stroke.
         check_occluded = self.exclude_opt('occluded')
-        scored: 'list[tuple[float, BMEdge]]' = []
+        candidates: 'list[tuple[float, BMEdge]]' = []
         for bme in self.bm.edges:
             if bme.verts[0].hide or bme.verts[1].hide: continue
             p0 = location_3d_to_region_2d(rgn, r3d, M @ bme.verts[0].co)
@@ -477,21 +473,20 @@ class Tweak_Logic(SourceSnapMixin):
             seg_vec = p1 - p0
             seg_len = seg_vec.length
             if seg_len < 1e-4: continue
+            if abs((seg_vec / seg_len).dot(stroke_dir_2d)) >= math.sqrt(0.5): continue
             t = max(0.0, min(1.0, (mouse_2d - p0).dot(seg_vec) / (seg_len * seg_len)))
             dist = (p0 + seg_vec * t - mouse_2d).length
-            parallelism = abs((seg_vec / seg_len).dot(stroke_dir_2d))
-            score = (1.0 - parallelism) / (dist + 1.0)
-            scored.append((score, bme))
+            candidates.append((dist, bme))
 
-        if not scored:
+        if not candidates:
             return
 
         best_edge: BMEdge | None = None
         if not check_occluded:
-            best_edge = max(scored, key=lambda se: se[0])[1]
+            best_edge = min(candidates, key=lambda de: de[0])[1]
         else:
-            scored.sort(key=lambda se: -se[0])
-            for score, bme in scored:
+            candidates.sort(key=lambda de: de[0])
+            for _dist, bme in candidates:
                 if self.is_bmvert_hidden(bme.verts[0]) or self.is_bmvert_hidden(bme.verts[1]): continue
                 best_edge = bme
                 break
@@ -1024,37 +1019,43 @@ class Tweak_Logic(SourceSnapMixin):
                 else:
                     self.grab_aim.pop(bmv, None)
 
-        if is_nudge:
-            # Loops mode: defer election to the first meaningful movement so stroke direction
-            # is known and the most parallel nearby edge can be scored.
-            if (
-                (getattr(self.tweak, 'nudge_loops', False) ^ self.nudge_loops_alt_flip)
-                and not self.nudge_loop_elected
-                and delta.length > 3.0
-            ):
-                self.elect_nudge_loop(context, delta)
+        # Loops mode shouldn't move anything until it has a loop to nudge
+        is_waiting_for_loop = False
+        nudge_prev = self.mouse_prev
+        if is_nudge_loops and not self.nudge_loop_elected:
+            LOOP_ELECT_PX = 8.0
+            from_press = mouse - self.mouse
+            if from_press.length > LOOP_ELECT_PX:
+                self.elect_nudge_loop(context, from_press)
                 self.nudge_loop_elected = True
+                # Apply the motion since the press, which was held back while waiting
+                nudge_prev = self.mouse
+            else:
+                is_waiting_for_loop = True
+
+        if is_nudge and not is_waiting_for_loop:
+            nudge_delta = mouse - nudge_prev
             # Compute 3D displacement: raycast both the current and previous mouse positions
             # onto the source surface and take the difference as the true 3D brush motion.
             delta_3d: 'Vector | None' = None
             d3: 'Vector | None' = None
             curr_hit = raycast_valid_sources(context, mouse, respect_clip_planes=True)
-            prev_hit = raycast_valid_sources(context, self.mouse_prev, respect_clip_planes=True)
+            prev_hit = raycast_valid_sources(context, nudge_prev, respect_clip_planes=True)
             if curr_hit and prev_hit:
                 d3 = Vector(curr_hit['co_world']) - Vector(prev_hit['co_world'])
             elif self.brush.hit and self.brush.hit_p:
                 # Off the source, so take the motion on the view plane through the brush center
                 rgn, r3d = context.region, context.region_data
                 curr_co = region_2d_to_location_3d_stable(rgn, r3d, mouse, self.brush.hit_p)
-                prev_co = region_2d_to_location_3d_stable(rgn, r3d, self.mouse_prev, self.brush.hit_p)
+                prev_co = region_2d_to_location_3d_stable(rgn, r3d, nudge_prev, self.brush.hit_p)
                 if curr_co is not None and prev_co is not None: d3 = curr_co - prev_co
             if d3 is not None:
                 # Reject a movement spike from a bad projection
                 world_per_px = self.brush.hit_scale or 0.0
-                spike = world_per_px > 0.0 and d3.length > delta.length * world_per_px * 3.0
+                spike = world_per_px > 0.0 and d3.length > nudge_delta.length * world_per_px * 3.0
                 if d3.length > 1e-8 and not spike:
                     delta_3d = d3
-            self.smudge_sweep(context, mouse, delta, delta_3d, pressure, pre_frame_world)
+            self.smudge_sweep(context, mouse, nudge_delta, delta_3d, pressure, pre_frame_world)
         elif is_pinch_magnify:
             self.pinch_magnify_sweep(context, mouse, delta, pressure, is_pinch=is_pinch)
 
