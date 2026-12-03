@@ -32,7 +32,7 @@ from math import inf, isnan, cos, radians
 from typing import cast, TypeVar, TypeAlias, Generic
 from collections.abc import Sequence, Iterator, Callable
 
-from .object import has_mirror_x, mirror_threshold
+from .object import has_mirror_x, mirror_threshold, mirror_matrices
 
 from ...addon_common.common.decorators import add_cache
 from ...addon_common.common import bmesh_ops as bmops
@@ -519,10 +519,11 @@ def find_selected_cycle_or_path(bm, point_closest, *, only_boundary=True):
 
     # find edge loop on boundary or are wires
     t = mirror_threshold(bpy.context)
+    to_mirror, _ = mirror_matrices(bpy.context)
     def use_bme(bme):
         if bme not in selected[BMEdge]: return False
         if only_boundary and len(bme.link_faces) > 1: return False
-        if has_mirror_x(bpy.context) and all(abs(bmv.co.x) <= t for bmv in bme.verts): return False
+        if has_mirror_x(bpy.context) and all(abs((to_mirror @ bmv.co).x) <= t for bmv in bme.verts): return False
         return True
 
     all_boundary_bmes = { bme for bme in selected[BMEdge] if use_bme(bme) }
@@ -990,7 +991,8 @@ class NearestBMFace(NearestElem):
 
 
 
-def is_bmedge_boundary(bme:BMEdge, mirror:set[str], threshold:Vector, clip:bool, *, include_hidden_boundary:bool=True):
+def is_bmedge_boundary(bme:BMEdge, mirror:set[str], threshold:Vector, clip:bool, to_mirror:Matrix, *, include_hidden_boundary:bool=True):
+    ''' to_mirror maps local space to mirror space. '''
     if bme.hide:
         return False
 
@@ -1002,21 +1004,23 @@ def is_bmedge_boundary(bme:BMEdge, mirror:set[str], threshold:Vector, clip:bool,
 
     if clip:
         tx, ty, tz = threshold
-        co0, co1 = bme_cos(bme)
+        co0, co1 = (to_mirror @ co for co in bme_cos(bme))
         if 'x' in mirror and abs(co0.x) <= tx and abs(co1.x) <= tx: return False
         if 'y' in mirror and abs(co0.y) <= ty and abs(co1.y) <= ty: return False
         if 'z' in mirror and abs(co0.z) <= tz and abs(co1.z) <= tz: return False
 
     return True
 
-def is_bmvert_boundary(bmv:BMVert, mirror:set[str], threshold:Vector, clip:bool, *, include_hidden_boundary:bool=True):
+def is_bmvert_boundary(bmv:BMVert, mirror:set[str], threshold:Vector, clip:bool, to_mirror:Matrix, *, include_hidden_boundary:bool=True):
+    ''' to_mirror maps local space to mirror space. '''
     if bmv.hide: return False
     if not bmv.is_boundary and include_hidden_boundary: return any(bme.hide for bme in bmv.link_edges)
     if not bmv.is_boundary: return False
     if not clip: return True
-    if 'x' in mirror and abs(bmv.co.x) <= threshold.x: return False
-    if 'y' in mirror and abs(bmv.co.y) <= threshold.y: return False
-    if 'z' in mirror and abs(bmv.co.z) <= threshold.z: return False
+    co = to_mirror @ bmv.co
+    if 'x' in mirror and abs(co.x) <= threshold.x: return False
+    if 'y' in mirror and abs(co.y) <= threshold.y: return False
+    if 'z' in mirror and abs(co.z) <= threshold.z: return False
     return True
 
 def is_bmvert_corner(bmv : BMVert) -> bool:

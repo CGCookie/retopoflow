@@ -39,7 +39,7 @@ from ..common.bmesh import (
     ensure_correct_normals,
     find_selected_cycle_or_path,
 )
-from ..common.object import has_mirror_x, has_mirror_y, has_mirror_z, mirror_threshold
+from ..common.object import has_mirror_x, has_mirror_y, has_mirror_z, mirror_threshold, mirror_matrices, mirror_space_object
 from ..common.maths import (
     bvec_to_point, point_to_bvec3,
     pt_x0, pt_y0, pt_z0,
@@ -231,8 +231,9 @@ class Contours_Logic:
         self.matrix_world_inv = self.matrix_world.inverted_safe() if self.matrix_world else None
 
         mt = mirror_threshold(context)
-        scale = context.edit_object.scale
+        scale = mirror_space_object(context).scale
         self.mirror_threshold = Vector((mt / scale.x, mt / scale.y, mt / scale.z)) if mt else Vector((0, 0, 0))
+        self.mirror_to, self.mirror_from = mirror_matrices(context)
 
         try:
             if not self.process_source(context): return
@@ -476,10 +477,10 @@ class Contours_Logic:
         point_path_facs = arc_path_factors(self.points, self.cyclic)
         mx, my, mz = has_mirror_x(context), has_mirror_y(context), has_mirror_z(context)
         sym_verts = {
-            bmv for bmv in ordered_nbmvs
-            if (mx and abs(bmv.co.x) < self.mirror_threshold.x)
-            or (my and abs(bmv.co.y) < self.mirror_threshold.y)
-            or (mz and abs(bmv.co.z) < self.mirror_threshold.z)
+            bmv for bmv, co_m in ((bmv, self.mirror_to @ bmv.co) for bmv in ordered_nbmvs)
+            if (mx and abs(co_m.x) < self.mirror_threshold.x)
+            or (my and abs(co_m.y) < self.mirror_threshold.y)
+            or (mz and abs(co_m.z) < self.mirror_threshold.z)
         }
 
         base = [project_to_path_fac(Vector(v.co), self.points, self.cyclic, point_path_facs) for v in ordered_nbmvs]
@@ -529,9 +530,11 @@ class Contours_Logic:
 
         # Re pin to symmetry line
         for bmv in sym_verts:
-            if mx: bmv.co.x = 0
-            if my: bmv.co.y = 0
-            if mz: bmv.co.z = 0
+            co_m = self.mirror_to @ bmv.co
+            if mx: co_m.x = 0
+            if my: co_m.y = 0
+            if mz: co_m.z = 0
+            bmv.co = self.mirror_from @ co_m
 
 
     def insert_edge_ring(self, context: Context):
@@ -729,10 +732,10 @@ class Contours_Logic:
         # identify symmetry plane verts before any transformation so we can re-pin them after
         mx, my, mz = has_mirror_x(context), has_mirror_y(context), has_mirror_z(context)
         sym_verts = {
-            bmv for bmv in new_bmvs
-            if (mx and abs(bmv.co.x) < self.mirror_threshold.x)
-            or (my and abs(bmv.co.y) < self.mirror_threshold.y)
-            or (mz and abs(bmv.co.z) < self.mirror_threshold.z)
+            bmv for bmv, co_m in ((bmv, self.mirror_to @ bmv.co) for bmv in new_bmvs)
+            if (mx and abs(co_m.x) < self.mirror_threshold.x)
+            or (my and abs(co_m.y) < self.mirror_threshold.y)
+            or (mz and abs(co_m.z) < self.mirror_threshold.z)
         }
 
         # Use world-space bbox center for both rings so T0 and T1 use the same center type.
@@ -909,9 +912,11 @@ class Contours_Logic:
 
         # re-pin any verts that were on a symmetry plane so twist can't move them off
         for bmv in sym_verts:
-            if mx: bmv.co.x = 0
-            if my: bmv.co.y = 0
-            if mz: bmv.co.z = 0
+            co_m = self.mirror_to @ bmv.co
+            if mx: co_m.x = 0
+            if my: co_m.y = 0
+            if mz: co_m.z = 0
+            bmv.co = self.mirror_from @ co_m
 
         if not self.cyclic:
             # snap ends
@@ -2270,15 +2275,20 @@ class Contours_Logic:
 
         mx, my, mz = has_mirror_x(context), has_mirror_y(context), has_mirror_z(context)
 
+        # work in mirror space, where the mirror planes are the axis planes
+        to_mirror, from_mirror = mirror_matrices(context)
+        points = [ to_mirror @ pt for pt in points ]
+
         sel_bmvs = bmops.get_all_selected_bmverts(self.bm)
         if sel_bmvs:
             # use selected geometry to find side
-            sx = next(((1 if not mx or bmv.co.x > 0 else -1) for bmv in sel_bmvs if not mx or bmv.co.x != 0), 1)
-            sy = next(((1 if not my or bmv.co.y > 0 else -1) for bmv in sel_bmvs if not my or bmv.co.y != 0), 1)
-            sz = next(((1 if not mz or bmv.co.z > 0 else -1) for bmv in sel_bmvs if not mz or bmv.co.z != 0), 1)
+            sel_cos = [ to_mirror @ bmv.co for bmv in sel_bmvs ]
+            sx = next(((1 if not mx or co.x > 0 else -1) for co in sel_cos if not mx or co.x != 0), 1)
+            sy = next(((1 if not my or co.y > 0 else -1) for co in sel_cos if not my or co.y != 0), 1)
+            sz = next(((1 if not mz or co.z > 0 else -1) for co in sel_cos if not mz or co.z != 0), 1)
         else:
             # use cut to determine side
-            co = self.hit['co_local']
+            co = to_mirror @ self.hit['co_local']
             sx = 1 if not mx or co.x > 0 else -1
             sy = 1 if not my or co.y > 0 else -1
             sz = 1 if not mz or co.z > 0 else -1
@@ -2329,7 +2339,7 @@ class Contours_Logic:
             points = (clip_path if mirror_clipped_loop else clip_loop)(points, correct_fn, boundary_fn)
             mirror_clipped_loop = True
 
-        return (points, mirror_clipped_loop)
+        return ([ from_mirror @ pt for pt in points ], mirror_clipped_loop)
 
     def debug_print_timings(self, timers, title):
         timers.append(('finalize', time.perf_counter()))

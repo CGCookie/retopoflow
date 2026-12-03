@@ -57,6 +57,7 @@ from ..common.raycast import raycast_point_valid_sources, nearest_normal_valid_s
 from ..common.maths import lerp, bvec_to_point, point_to_bvec3, bvec_point_to_bvec4, bvec_vector_to_bvec4
 from ..common.maths import xform_point, xform_vector, local_to_world
 from ..common.accel import SourceCache
+from ..common.object import mirror_matrices
 from ..common.snapping import source_snap_radius, source_snap_settings
 from ...addon_common.common import bmesh_ops as bmops
 from ...addon_common.common.bezier import interpolate_cubic
@@ -239,17 +240,23 @@ class Strokes_Logic:
         self.initial = False
 
     def get_mirror_side(self, pt3D_local):
+        co = self.mirror_to @ pt3D_local
         return (
-            1 if 'x' not in self.mirror else sign_threshold(pt3D_local.x, self.mirror_threshold),
-            1 if 'y' not in self.mirror else sign_threshold(pt3D_local.y, self.mirror_threshold),
-            1 if 'z' not in self.mirror else sign_threshold(pt3D_local.z, self.mirror_threshold),
+            1 if 'x' not in self.mirror else sign_threshold(co.x, self.mirror_threshold),
+            1 if 'y' not in self.mirror else sign_threshold(co.y, self.mirror_threshold),
+            1 if 'z' not in self.mirror else sign_threshold(co.z, self.mirror_threshold),
         )
+
+    def mirror_scale(self, pt3D_local, s):
+        ''' Scale pt3D_local by s per axis in mirror space: 0 puts it on a plane, -1 reflects it. '''
+        return self.mirror_from @ ((self.mirror_to @ pt3D_local) * s)
 
     def process_mirror(self, context):
         self.mirror = set()
         self.mirror_clip = False
         self.mirror_threshold = 0
         self.ignore_correct_side = False
+        self.mirror_to, self.mirror_from = mirror_matrices(context)
         for mod in context.edit_object.modifiers:
             if mod.type != 'MIRROR': continue
             if not mod.use_clip: continue
@@ -305,7 +312,7 @@ class Strokes_Logic:
                         1 if side[1] == correct_side[1] else 0,
                         1 if side[2] == correct_side[2] else 0,
                     ))
-                    new_stroke += [pt * s]
+                    new_stroke += [self.mirror_scale(pt, s)]
 
             case 'TRIM':
                 # trim to mirror
@@ -329,7 +336,7 @@ class Strokes_Logic:
                         0 if side[1] != correct_side[1] else 1,
                         0 if side[2] != correct_side[2] else 1,
                     ))
-                    current_stroke += [s * pt]
+                    current_stroke += [self.mirror_scale(pt, s)]
                     if prev_side == correct_side:
                         if longest_stroke is None or len(current_stroke) > len(longest_stroke):
                             longest_stroke = current_stroke
@@ -348,7 +355,7 @@ class Strokes_Logic:
                         1 if side[1] == correct_side[1] else -1,
                         1 if side[2] == correct_side[2] else -1,
                     ))
-                    new_stroke += [pt * s]
+                    new_stroke += [self.mirror_scale(pt, s)]
 
         self.stroke3D = new_stroke
 
@@ -1395,21 +1402,15 @@ class Strokes_Logic:
             side = self.get_mirror_side(bmvs[0][0].co)
             if 0 in side:
                 for bmv in bmvs[0]:
-                    if side[0] == 0: bmv.co.x = 0
-                    if side[1] == 0: bmv.co.y = 0
-                    if side[2] == 0: bmv.co.z = 0
+                    bmv.co = self.mirror_scale(bmv.co, Vector([0 if s == 0 else 1 for s in side]))
             side = self.get_mirror_side(bmvs[-1][0].co)
             if 0 in side:
                 for bmv in bmvs[-1]:
-                    if side[0] == 0: bmv.co.x = 0
-                    if side[1] == 0: bmv.co.y = 0
-                    if side[2] == 0: bmv.co.z = 0
+                    bmv.co = self.mirror_scale(bmv.co, Vector([0 if s == 0 else 1 for s in side]))
             side = self.get_mirror_side(self.stroke3D[-1])
             if 0 in side:
                 for row in bmvs:
-                    if side[0] == 0: row[-1].co.x = 0
-                    if side[1] == 0: row[-1].co.y = 0
-                    if side[2] == 0: row[-1].co.z = 0
+                    row[-1].co = self.mirror_scale(row[-1].co, Vector([0 if s == 0 else 1 for s in side]))
 
         # # fill in quads
         # bmfs = []
@@ -2020,14 +2021,10 @@ class Strokes_Logic:
                     co = nearest_point_valid_sources(context, self.matrix_world @ p3d, world=False)
                     if co and left_mirror_snap:
                         zs = 0 if at_l else 1
-                        if 'x' in left_mirror_snap: co.x *= zs
-                        if 'y' in left_mirror_snap: co.y *= zs
-                        if 'z' in left_mirror_snap: co.z *= zs
+                        co = self.mirror_scale(co, Vector([zs if a in left_mirror_snap else 1 for a in 'xyz']))
                     if co and right_mirror_snap and at_r:
                         zs = 0 if at_r else 1
-                        if 'x' in right_mirror_snap: co.x *= zs
-                        if 'y' in right_mirror_snap: co.y *= zs
-                        if 'z' in right_mirror_snap: co.z *= zs
+                        co = self.mirror_scale(co, Vector([zs if a in right_mirror_snap else 1 for a in 'xyz']))
                     bmvs[i_lr][i_tb] = self.new_feature_vert(co) if co else None
 
         ######################

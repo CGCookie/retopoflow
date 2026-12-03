@@ -48,7 +48,7 @@ from ..common.bmesh import (
     bme_vector, bme_length,
     bmf_is_flipped,
 )
-from ..common.object import mirror_settings
+from ..common.object import mirror_settings, mirror_matrices
 from ..common.bmesh_attributes import (
     is_bmvert_on_edgemark, is_bmedge_edgemark, BMMarking,
     is_bmvert_pinned,
@@ -120,6 +120,8 @@ class Relax_Logic(FeatureRunsMixin):
     mirror : set[str]
     mirror_clip : bool
     mirror_threshold : Vector
+    mirror_to : Matrix
+    mirror_from : Matrix
 
     rf_options : PropertyGroup
 
@@ -223,7 +225,7 @@ class Relax_Logic(FeatureRunsMixin):
             self.verts_filtered = [ bmv for bmv in self.verts_filtered if not is_bmvert_corner(bmv) ]
         # Tier 3: attribute check + possible hidden-edge scan
         if self.mask_opt('boundary') == 'EXCLUDE':
-            self.verts_filtered = [ bmv for bmv in self.verts_filtered if not is_bmvert_boundary(bmv, self.mirror, self.mirror_threshold, self.mirror_clip) ]
+            self.verts_filtered = [ bmv for bmv in self.verts_filtered if not is_bmvert_boundary(bmv, self.mirror, self.mirror_threshold, self.mirror_clip, self.mirror_to) ]
         if self.mask_opt('symmetry') == 'EXCLUDE':
             self.verts_filtered = [ bmv for bmv in self.verts_filtered if not is_bmvert_on_symmetry_plane(bmv) ]
         # Tier 4: layer dict-lookup + vert data access
@@ -370,9 +372,10 @@ class Relax_Logic(FeatureRunsMixin):
         self.scale_avg = sum(self.matrix_world.to_scale()) / 3
 
         self.mirror, self.mirror_threshold, self.mirror_clip = mirror_settings(context)
+        self.mirror_to, self.mirror_from = mirror_matrices(context)
 
         boundary, crease, sharp, seam, bevel = EdgeMarkAccel.build_all(
-            self.bm, self.mirror, self.mirror_threshold, self.mirror_clip,
+            self.bm, self.mirror, self.mirror_threshold, self.mirror_clip, self.mirror_to,
             slide_boundary = self.mask_opt('boundary') == 'SLIDE',
             slide_creases  = self.mask_opt('creases')  == 'SLIDE',
             slide_sharps   = self.mask_opt('sharps')   == 'SLIDE',
@@ -455,7 +458,9 @@ class Relax_Logic(FeatureRunsMixin):
             filtered = [ bmv for bmv in filtered if not is_bmvert_corner(bmv) ]
         # Tier 3: attribute check
         if self.mask_opt('boundary') == 'EXCLUDE':
-            filtered = [ bmv for bmv in filtered if not is_bmvert_boundary(bmv, self.mirror, self.mirror_threshold, self.mirror_clip) ]
+            filtered = [
+                bmv for bmv in filtered if not is_bmvert_boundary(bmv, self.mirror, self.mirror_threshold, self.mirror_clip, self.mirror_to)
+            ]
         # Tier 4: layer dict-lookup
         if self.exclude_opt('pinned'):
             filtered = [ bmv for bmv in filtered if not is_bmvert_pinned(self.bm, bmv, ensure_lookup_table=False) ]
@@ -963,9 +968,9 @@ class Relax_Logic(FeatureRunsMixin):
                 boundary_neighbors = tuple(
                     bme.other_vert(bmv)
                     for bme in link_edges
-                    if is_bmedge_boundary(bme, self.mirror, self.mirror_threshold, self.mirror_clip)
+                    if is_bmedge_boundary(bme, self.mirror, self.mirror_threshold, self.mirror_clip, self.mirror_to)
                 )
-                is_boundary = is_bmvert_boundary(bmv, self.mirror, self.mirror_threshold, self.mirror_clip)
+                is_boundary = is_bmvert_boundary(bmv, self.mirror, self.mirror_threshold, self.mirror_clip, self.mirror_to)
                 straighten_data = (is_boundary, neighbors, boundary_neighbors, edge_count)
                 straighten_cache[bmv] = straighten_data
             is_boundary, neighbors, boundary_neighbors, edge_count = straighten_data
@@ -1840,9 +1845,13 @@ class Relax_Logic(FeatureRunsMixin):
                     hits[sel[better]] = hit_w[better]
             return hits, np.isfinite(best)
 
+        Mm, Mmi = M @ self.mirror_from, self.mirror_to @ Mi
+
         def clamp_to_mirror(co_orig, co_snapped):
             ''' Move co_snapped onto each mirror plane it crossed from co_orig or that co_orig sits on, re-snapping as it goes. '''
-            co = Vector(co_snapped)
+            # work in mirror space, where the mirror planes are the axis planes
+            co = self.mirror_to @ co_snapped
+            co_orig = self.mirror_to @ co_orig
             t = self.mirror_threshold
             zero = {
                 'x': ('x' in self.mirror and (sign_threshold(co.x, t.x) != sign_threshold(co_orig.x, t.x) or sign_threshold(co_orig.x, t.x) == 0)),
@@ -1855,15 +1864,15 @@ class Relax_Logic(FeatureRunsMixin):
                 if zero['x']: co.x, d = co.x * 0.95, max(abs(co.x), d)
                 if zero['y']: co.y, d = co.y * 0.95, max(abs(co.y), d)
                 if zero['z']: co.z, d = co.z * 0.95, max(abs(co.z), d)
-                co_world = M @ Vector((*co, 1.0))
+                co_world = Mm @ Vector((*co, 1.0))
                 co_world_snapped = nearest_point_valid_sources(context, point_to_bvec3(co_world), world=True, sources=self.sources, respect_clip_planes=True)
                 if not co_world_snapped: continue
-                co = Mi @ co_world_snapped
+                co = Mmi @ co_world_snapped
                 if d < 0.001: break  # break out if change was below threshold
             if zero['x']: co.x = 0
             if zero['y']: co.y = 0
             if zero['z']: co.z = 0
-            return co
+            return self.mirror_from @ co
 
         #MARK: Batched forces
         # Each algorithm flattens its own topology into the shared row space and returns the
@@ -2401,12 +2410,15 @@ class Relax_Logic(FeatureRunsMixin):
                 if self.mirror:
                     # clamp_to_mirror only changes verts that cross or sit on a mirror plane, so test those in numpy first
                     t = self.mirror_threshold
-                    plain_orig = cos_arr[plain_idx]
+                    to_mirror3 = np.array(self.mirror_to.to_3x3(), dtype=np.float64)
+                    to_mirror_t = np.array(self.mirror_to.translation, dtype=np.float64)
+                    plain_orig = cos_arr[plain_idx] @ to_mirror3.T + to_mirror_t
+                    plain_new_m = plain_new @ to_mirror3.T + to_mirror_t
                     on_mirror = np.zeros(len(plain_idx), dtype=bool)
                     for axis, axis_name in enumerate('xyz'):
                         if axis_name not in self.mirror: continue
                         sign_orig = np.where(np.abs(plain_orig[:, axis]) <= t[axis], 0.0, np.sign(plain_orig[:, axis]))
-                        sign_new = np.where(np.abs(plain_new[:, axis]) <= t[axis], 0.0, np.sign(plain_new[:, axis]))
+                        sign_new = np.where(np.abs(plain_new_m[:, axis]) <= t[axis], 0.0, np.sign(plain_new_m[:, axis]))
                         on_mirror |= (sign_new != sign_orig) | (sign_orig == 0)
                     for j in np.nonzero(on_mirror & plain_write)[0].tolist():
                         plain_new[j] = clamp_to_mirror(snap_bmvs[plain_idx[j]].co, Vector(plain_new[j]))

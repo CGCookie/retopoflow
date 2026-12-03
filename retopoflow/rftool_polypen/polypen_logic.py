@@ -50,7 +50,7 @@ from ..common.bmesh import (
     NearestBMVert, NearestBMEdge, NearestBMFace,
     bme_is_interior, bmv_is_interior, bmvs_share_open_bme,
 )
-from ..common.object import has_mirror_x, has_mirror_y, has_mirror_z, mirror_threshold
+from ..common.object import has_mirror_x, has_mirror_y, has_mirror_z, mirror_threshold, mirror_matrices
 from ..common.accel import SourceCache
 from ..common.snapping import source_snap_radius, source_snap_settings
 from ..common.bmesh_maths import is_bmvert_hidden, orient_bmf_normals
@@ -1923,9 +1923,12 @@ class PP_Logic:
         if not mirror: return co
         mt = mirror_threshold(context)
         if mt is None: return co
+        # work in mirror space, where the mirror planes are the axis planes
+        to_mirror, from_mirror = mirror_matrices(context)
+        co = to_mirror @ co
         signs = [
-            Vector((sign_threshold(bmv.co.x, mt), sign_threshold(bmv.co.y, mt), sign_threshold(bmv.co.z, mt)))
-            for bmv in bmvs_based
+            Vector((sign_threshold(c.x, mt), sign_threshold(c.y, mt), sign_threshold(c.z, mt)))
+            for c in (to_mirror @ bmv.co for bmv in bmvs_based)
         ]
         sx,sy,sz = (
             next((s.x for s in signs if s.x != 0), 0),
@@ -1937,7 +1940,7 @@ class PP_Logic:
         if 'x' in mirror and sx != 0 and sign_threshold(co.x, mt) != sx: co.x = 0 # sx * mt * 2
         if 'y' in mirror and sy != 0 and sign_threshold(co.y, mt) != sy: co.y = 0 # sy * mt * 2
         if 'z' in mirror and sz != 0 and sign_threshold(co.z, mt) != sz: co.z = 0 # sz * mt * 2
-        return co
+        return from_mirror @ co
 
     def commit(self, context, event):
         # apply the change

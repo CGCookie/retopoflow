@@ -490,7 +490,7 @@ class RFOperator_RelaxSelected(RFRegisterClass, bpy.types.Operator):
                         verts.discard(bmv)
                 mesh_boundary = [
                     bme for bme in logic.bm.edges
-                    if is_bmedge_boundary(bme, logic.mirror, logic.mirror_threshold, logic.mirror_clip)
+                    if is_bmedge_boundary(bme, logic.mirror, logic.mirror_threshold, logic.mirror_clip, logic.mirror_to)
                 ]
                 logic.boundary_accel = EdgeMarkAccel.from_bmedges(mesh_boundary + sel_border)
                 logic.boundary_verts = logic.boundary_accel.verts

@@ -454,6 +454,7 @@ class EdgeMarkAccel:
         mirror           : set[str],
         mirror_threshold : Vector,
         mirror_clip      : bool,
+        mirror_to        : Matrix,
         *,
         slide_boundary   : bool = False,
         slide_creases    : bool = False,
@@ -472,7 +473,7 @@ class EdgeMarkAccel:
         bevel_layer  = bm.edges.layers.float.get('bevel_weight_edge') if slide_bevel_weights else None
 
         return (
-            pack([bme for bme in bm.edges if is_bmedge_boundary(bme, mirror, mirror_threshold, mirror_clip)] if slide_boundary else []),
+            pack([bme for bme in bm.edges if is_bmedge_boundary(bme, mirror, mirror_threshold, mirror_clip, mirror_to)] if slide_boundary else []),
             pack([bme for bme in bm.edges if bme[crease_layer]] if crease_layer else []),
             pack([bme for bme in bm.edges if not bme.smooth]    if slide_sharps else []),
             pack([bme for bme in bm.edges if bme.seam]          if slide_seams  else []),

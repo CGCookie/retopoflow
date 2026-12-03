@@ -38,6 +38,7 @@ from ..common.bmesh_maths import is_bmvert_hidden
 from ..common.drawing import Drawing
 from ..preferences import RF_Prefs
 from ..common.raycast import raycast_valid_sources, size2D_to_size, mouse_from_event, iter_all_valid_sources
+from ..common.object import mirror_matrices
 from ..common.maths import bvec_point_to_bvec4
 from ..common.operator import RFOperator, RFKeyMaps, execute_operator
 from ..common.easing import CubicEaseOut
@@ -206,6 +207,7 @@ def create_stroke_brush(
             self.mirror = set()
             self.mirror_clip = False
             self.mirror_threshold = 0
+            self.mirror_to, self.mirror_from = Matrix.Identity(4), Matrix.Identity(4)
             self.snap_mirror = set()
             # self.snap_mirror_ratio = 0.90  # [0,1] ratio of stroke near mirror to snap whole stroke
 
@@ -447,6 +449,7 @@ def create_stroke_brush(
                 if mod.use_axis[2]: self.mirror.add('z')
                 self.mirror_threshold = mod.merge_threshold
                 self.mirror_clip = mod.use_clip
+            self.mirror_to, self.mirror_from = mirror_matrices(context)
             self.snap_mirror = self.get_snap_mirror(context, self.hit_pl)
 
             if self.snap_bmv0 and not self.snap_bmv0.is_valid: self.snap_bmv0 = None
@@ -1115,11 +1118,7 @@ def create_stroke_brush(
                             pt = pt0 + (pt1 - pt0) * 0.5
                             (pt0, pt1) = (pt0, pt) if mirror_sides[i0] == self.get_mirror_side(pt) else (pt, pt1)
                         snap = self.get_snap_mirror(context, pt)  # possible (although unlikely) that snap is empty!
-                        self.stroke3D += [pt * Vector((
-                            0 if 'x' in snap else 1,
-                            0 if 'y' in snap else 1,
-                            0 if 'z' in snap else 1,
-                        ))]
+                        self.stroke3D += [self.mirror_snap_to_planes(pt, snap)]
                         i0 += 1
                         continue
 
@@ -1135,33 +1134,17 @@ def create_stroke_brush(
                 if i1 == l - 1:
                     # rest of stroke is near mirror
                     if DEBUG: print(f'{i0} rest near mirror {i1}-', end='')
-                    self.stroke3D += [self.stroke3D_original[i0] * Vector((
-                        0 if 'x' in mirror_snaps[i0] else 1,
-                        0 if 'y' in mirror_snaps[i0] else 1,
-                        0 if 'z' in mirror_snaps[i0] else 1,
-                    ))]
+                    self.stroke3D += [self.mirror_snap_to_planes(self.stroke3D_original[i0], mirror_snaps[i0])]
                     if i0 != i1:
-                        self.stroke3D += [self.stroke3D_original[i1] * Vector((
-                            0 if 'x' in mirror_snaps[i1] else 1,
-                            0 if 'y' in mirror_snaps[i1] else 1,
-                            0 if 'z' in mirror_snaps[i1] else 1,
-                        ))]
+                        self.stroke3D += [self.mirror_snap_to_planes(self.stroke3D_original[i1], mirror_snaps[i1])]
                     break
 
                 pt0, pt1 = self.stroke_original[i0], self.stroke_original[i1]
                 if (pt0 - pt1).length > 20:
                     if DEBUG: print(f'{i0} stretch near mirror {i1}-', end='')
                     # long stretch of stroke is near mirror, so snap it all
-                    self.stroke3D += [self.stroke3D_original[i0] * Vector((
-                        0 if 'x' in mirror_snaps[i0] else 1,
-                        0 if 'y' in mirror_snaps[i0] else 1,
-                        0 if 'z' in mirror_snaps[i0] else 1,
-                    ))]
-                    self.stroke3D += [self.stroke3D_original[i1] * Vector((
-                        0 if 'x' in mirror_snaps[i1] else 1,
-                        0 if 'y' in mirror_snaps[i1] else 1,
-                        0 if 'z' in mirror_snaps[i1] else 1,
-                    ))]
+                    self.stroke3D += [self.mirror_snap_to_planes(self.stroke3D_original[i0], mirror_snaps[i0])]
+                    self.stroke3D += [self.mirror_snap_to_planes(self.stroke3D_original[i1], mirror_snaps[i1])]
                     i0 = i1 + 1
                     continue
 
@@ -1171,11 +1154,7 @@ def create_stroke_brush(
                 i_min = min(range(i0,i1+1), key=lambda i:fn_dist(self.stroke3D_original[i]))
                 if DEBUG: print(f'{i0} cross/bounce at {i_min} {i1}-', end='')
                 pt = self.stroke3D_original[i_min]
-                self.stroke3D += [pt * Vector((
-                    0 if 'x' in mirror_snaps[i0] else 1,
-                    0 if 'y' in mirror_snaps[i0] else 1,
-                    0 if 'z' in mirror_snaps[i0] else 1,
-                ))]
+                self.stroke3D += [self.mirror_snap_to_planes(pt, mirror_snaps[i0])]
                 i0 = i1 + 1
             if DEBUG: print(f'{l-1}')
 
@@ -1342,20 +1321,22 @@ def create_stroke_brush(
                         -1 if 'y' in axes else 1,
                         -1 if 'z' in axes else 1,
                     ))
+                    # flip in mirror space, then go to world
+                    M = self.matrix_world @ self.mirror_from @ Matrix.Diagonal(s).to_4x4() @ self.mirror_to
                     mcos = [
                         mco for co in self.stroke3D
-                        if (mco := location_3d_to_region_2d(context.region, context.region_data, self.matrix_world @ (co * s)))
+                        if (mco := location_3d_to_region_2d(context.region, context.region_data, M @ co))
                     ]
                     Drawing.draw2D_linestrip(context, mcos, self.stroke_mirror_color, width=2, stipple=[5,5])
 
                     if draw_leftright and self.stroke3D_left_start:
                         mcos_left = [
                             mco for co in chain([self.stroke3D_left_start], self.stroke3D_left, [self.stroke3D_left_end])
-                            if (mco := location_3d_to_region_2d(context.region, context.region_data, self.matrix_world @ (co * s)))
+                            if (mco := location_3d_to_region_2d(context.region, context.region_data, M @ co))
                         ]
                         mcos_right = [
                             mco for co in chain([self.stroke3D_right_start], self.stroke3D_right, [self.stroke3D_right_end])
-                            if (mco := location_3d_to_region_2d(context.region, context.region_data, self.matrix_world @ (co * s)))
+                            if (mco := location_3d_to_region_2d(context.region, context.region_data, M @ co))
                         ]
                         Drawing.draw2D_linestrip(context, mcos_left, [1,1,0,0.25], width=1, stipple=[3,3])
                         Drawing.draw2D_linestrip(context, mcos_right, [1,1,0,0.25], width=1, stipple=[3,3])
@@ -1398,12 +1379,7 @@ def create_stroke_brush(
                         Drawing.draw2D_linestrip(context, [Point2D(self.mouse), p2d], self.snap_color, width=2)
 
             if self.mouse and self.snap_mirror:
-                s = Vector((
-                    0 if 'x' in self.snap_mirror else 1,
-                    0 if 'y' in self.snap_mirror else 1,
-                    0 if 'z' in self.snap_mirror else 1,
-                ))
-                co = self.matrix_world @ (self.hit_pl * s)
+                co = self.matrix_world @ self.mirror_snap_to_planes(self.hit_pl, self.snap_mirror)
                 p2d = location_3d_to_region_2d(context.region, context.region_data, co)
                 Drawing.draw2D_linestrip(context, [Point2D(self.mouse), p2d], self.snap_color, width=2)
 
@@ -1439,13 +1415,21 @@ def create_stroke_brush(
                 self.draw_stroke(context)
 
         def get_mirror_side(self, pt3D_local):
+            co = self.mirror_to @ pt3D_local
             return (
-                1 if 'x' not in self.mirror else sign_threshold(pt3D_local.x, self.mirror_threshold),
-                1 if 'y' not in self.mirror else sign_threshold(pt3D_local.y, self.mirror_threshold),
-                1 if 'z' not in self.mirror else sign_threshold(pt3D_local.z, self.mirror_threshold),
+                1 if 'x' not in self.mirror else sign_threshold(co.x, self.mirror_threshold),
+                1 if 'y' not in self.mirror else sign_threshold(co.y, self.mirror_threshold),
+                1 if 'z' not in self.mirror else sign_threshold(co.z, self.mirror_threshold),
             )
 
+        def mirror_snap_to_planes(self, pt3D_local, snap):
+            ''' Move pt3D_local onto the mirror planes named in snap. '''
+            co = self.mirror_to @ pt3D_local
+            for axis in snap: setattr(co, axis, 0)
+            return self.mirror_from @ co
+
         def get_mirror_dist(self, co, snap):
+            co = self.mirror_to @ co
             return Vector((
                 co.x if 'x' in snap else 0,
                 co.y if 'y' in snap else 0,
@@ -1460,14 +1444,16 @@ def create_stroke_brush(
             if not (self.mirror and self.mirror_clip): return s
             if not self.matrix_world: return s
 
-            pt3D_local = bvec_point_to_bvec4(pt3D_local)
-            pt2D = location_3d_to_region_2d(context.region, context.region_data, self.matrix_world @ pt3D_local)
+            # work in mirror space, where the mirror planes are the axis planes
+            pt3D_local = bvec_point_to_bvec4(self.mirror_to @ pt3D_local)
+            M = self.matrix_world @ self.mirror_from
+            pt2D = location_3d_to_region_2d(context.region, context.region_data, M @ pt3D_local)
             if not pt2D: return s
 
             if 'x' in self.mirror:
                 if abs(pt3D_local.x) <= self.mirror_threshold: s.add('x')
                 pt3D_local_mirror = pt3D_local * Vector((-1, 1, 1, 1))
-                pt2D_mirror = location_3d_to_region_2d(context.region, context.region_data, self.matrix_world @ pt3D_local_mirror)
+                pt2D_mirror = location_3d_to_region_2d(context.region, context.region_data, M @ pt3D_local_mirror)
                 if pt2D_mirror:
                     dist = (pt2D - pt2D_mirror).length
                     if dist < max_dist: s.add('x')
@@ -1475,7 +1461,7 @@ def create_stroke_brush(
             if 'y' in self.mirror:
                 if abs(pt3D_local.y) <= self.mirror_threshold: s.add('y')
                 pt3D_local_mirror = pt3D_local * Vector((1, -1, 1, 1))
-                pt2D_mirror = location_3d_to_region_2d(context.region, context.region_data, self.matrix_world @ pt3D_local_mirror)
+                pt2D_mirror = location_3d_to_region_2d(context.region, context.region_data, M @ pt3D_local_mirror)
                 if pt2D_mirror:
                     dist = (pt2D - pt2D_mirror).length
                     if dist < max_dist: s.add('y')
@@ -1483,7 +1469,7 @@ def create_stroke_brush(
             if 'z' in self.mirror:
                 if abs(pt3D_local.z) <= self.mirror_threshold: s.add('z')
                 pt3D_local_mirror = pt3D_local * Vector((1, 1, -1, 1))
-                pt2D_mirror = location_3d_to_region_2d(context.region, context.region_data, self.matrix_world @ pt3D_local_mirror)
+                pt2D_mirror = location_3d_to_region_2d(context.region, context.region_data, M @ pt3D_local_mirror)
                 if pt2D_mirror:
                     dist = (pt2D - pt2D_mirror).length
                     if dist < max_dist: s.add('z')
@@ -1512,11 +1498,7 @@ def create_stroke_brush(
             pb, n = self.hit_p, self.hit_n
 
             if self.snap_mirror:
-                pbl = self.hit_pl
-                if 'x' in self.snap_mirror: pbl.x = 0
-                if 'y' in self.snap_mirror: pbl.y = 0
-                if 'z' in self.snap_mirror: pbl.z = 0
-                pb = self.matrix_world @ pbl
+                pb = self.matrix_world @ self.mirror_snap_to_planes(self.hit_pl, self.snap_mirror)
 
             co = self.outer_color
             thickness = 1.0
@@ -1537,13 +1519,14 @@ def create_stroke_brush(
 
             # draw mirror
             mirrored_pts = []
+            hit_m = self.mirror_to @ self.hit_pl
             for axes in all_combinations(self.mirror):
                 s = Vector((
                     0 if 'x' in self.snap_mirror else (-1 if 'x' in axes else 1),
                     0 if 'y' in self.snap_mirror else (-1 if 'y' in axes else 1),
                     0 if 'z' in self.snap_mirror else (-1 if 'z' in axes else 1),
                 ))
-                pt2D = location_3d_to_region_2d(context.region, context.region_data, self.matrix_world @ (self.hit_pl * s))
+                pt2D = location_3d_to_region_2d(context.region, context.region_data, self.matrix_world @ (self.mirror_from @ (hit_m * s)))
                 mirrored_pts.append(pt2D)
             gpustate.depth_test('LESS_EQUAL')
             Drawing.draw2D_points(context, mirrored_pts, self.mouse_mirror_color, radius=self.mouse_mirror_radius, border=0, borderColor=None)
@@ -1562,9 +1545,11 @@ def create_stroke_brush(
                         0 if 'y' in self.snap_mirror else (-1 if 'y' in axes else 1),
                         0 if 'z' in self.snap_mirror else (-1 if 'z' in axes else 1),
                     ))
+                    # normals go to mirror space by from_mirror transposed, and back by to_mirror transposed
+                    nl_m = self.mirror_from.to_3x3().transposed() @ self.hit_nl
                     Drawing.draw_circle_3d(
-                        self.matrix_world @ (self.hit_pl * s),
-                        self.matrix_world_ti @ (self.hit_nl * s),
+                        self.matrix_world @ (self.mirror_from @ (hit_m * s)),
+                        self.matrix_world_ti @ (self.mirror_to.to_3x3().transposed() @ (nl_m * s)),
                         co,
                         display_radius,
                         scale=self.hit_scale_below,

@@ -37,7 +37,7 @@ from ...addon_common.common.maths import sign_threshold
 from ...addon_common.common.blender_cursors import Cursors
 from ..common.accel import SourceCache
 from ..common.bmesh import get_bmesh_emesh
-from ..common.object import mirror_settings
+from ..common.object import mirror_settings, mirror_matrices
 from ..common.drawing import Drawing
 from ..common.maths import proportional_edit
 from ..common.snapping import source_snap_settings, source_snap_radius, SNAP_TO_ITEMS, build_snap_sources, build_island_bvh
@@ -265,9 +265,11 @@ def create_curve_edit_logic(idname : str, label : str, description : str, *,
             M, Mi = context.edit_object.matrix_world, context.edit_object.matrix_world.inverted_safe()
 
             self.mirror, self.mirror_threshold, self.mirror_clip = mirror_settings(context)
+            self.mirror_to, self.mirror_from = mirror_matrices(context)
 
             self.bm, self.em = get_bmesh_emesh(context, ensure_lookup_tables=True)
             self.M, self.Mi = M, Mi
+            self.mirror_M, self.mirror_Mi = M @ self.mirror_from, self.mirror_to @ Mi
             self.sources = self._gather_sources(context)
 
             self.source_accel = SourceCache.get(context)
@@ -908,12 +910,16 @@ def create_curve_edit_logic(idname : str, label : str, description : str, *,
                 return self.Mi @ Vector(closest)
             return co_local
 
-        def _mirror_clamp(self, context, co, pt_edit_orig, M, Mi):
+        def _mirror_clamp(self, context, co, pt_edit_orig):
             ''' If `co` crossed a clipped mirror plane this frame (relative to
             `pt_edit_orig`, its position before this frame's move), iteratively
             pull it back onto the plane while keeping it snapped to source. '''
             if not self.mirror:
                 return co
+            # work in mirror space, where the mirror planes are the axis planes
+            M, Mi = self.mirror_M, self.mirror_Mi
+            co = self.mirror_to @ co
+            pt_edit_orig = self.mirror_to @ pt_edit_orig
             th = self.mirror_threshold
             zero = {
                 'x': ('x' in self.mirror and (sign_threshold(co.x, th.x) != sign_threshold(pt_edit_orig.x, th.x) or sign_threshold(pt_edit_orig.x, th.x) == 0)),
@@ -934,7 +940,7 @@ def create_curve_edit_logic(idname : str, label : str, description : str, *,
             if zero['x']: co.x = 0
             if zero['y']: co.y = 0
             if zero['z']: co.z = 0
-            return co
+            return self.mirror_from @ co
 
         def _relax_interior(self, context, iterations):
             ''' Relaxes this chain's interior verts (if any) against the boundary's
@@ -951,7 +957,7 @@ def create_curve_edit_logic(idname : str, label : str, description : str, *,
                 # linear combination of axis-pure boundary displacements), so only
                 # snap when unconstrained -- snapping would pull them off-axis
                 co = bmv.co if self.constraint_dir_world is not None else self._snap_deformed(context, bmv.co, bmv.co)
-                bmv.co = self._mirror_clamp(context, co, interior['orig_co'][idx], self.M, self.Mi)
+                bmv.co = self._mirror_clamp(context, co, interior['orig_co'][idx])
 
         def update(self, context, event):
             INTERIOR_RELAX_ITERATIONS = 10 # per frame
@@ -1170,7 +1176,7 @@ def create_curve_edit_logic(idname : str, label : str, description : str, *,
                 else:
                     co = self._snap_deformed(context, pt_edit_new, pt_edit_orig)
                     co = self.snap_co_to_feature(co)
-                bmv.co = self._mirror_clamp(context, co, pt_edit_orig, M, Mi)
+                bmv.co = self._mirror_clamp(context, co, pt_edit_orig)
 
         def draw_curve(self, context):
             ''' Draw the dashed curve + control handles live while dragging. '''

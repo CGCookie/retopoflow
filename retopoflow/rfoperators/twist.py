@@ -32,7 +32,7 @@ from ..common.bmesh import (
     get_falloff_verts,
     get_vert_connected,
 )
-from ..common.object import has_mirror_x, has_mirror_y, has_mirror_z
+from ..common.object import has_mirror_x, has_mirror_y, has_mirror_z, mirror_matrices
 from ..common.bmesh_maths import (
     bary_reconstruct,
     fit_plane_of_verts,
@@ -374,14 +374,17 @@ def twist_detect_symmetry(context, sel_verts):
     mx = has_mirror_x(context)
     my = has_mirror_y(context)
     mz = has_mirror_z(context)
+    # tests work in mirror space, where the mirror planes are the axis planes
+    to_mirror, from_mirror = mirror_matrices(context)
     sym_verts = set()
     if mx or my or mz:
         threshold = 1e-4
         for v in sel_verts:
-            if mx and abs(v.co.x) < threshold: sym_verts.add(v)
-            if my and abs(v.co.y) < threshold: sym_verts.add(v)
-            if mz and abs(v.co.z) < threshold: sym_verts.add(v)
-    return sym_verts, (mx, my, mz)
+            co = to_mirror @ v.co
+            if mx and abs(co.x) < threshold: sym_verts.add(v)
+            if my and abs(co.y) < threshold: sym_verts.add(v)
+            if mz and abs(co.z) < threshold: sym_verts.add(v)
+    return sym_verts, (mx, my, mz, to_mirror, from_mirror)
 
 
 def get_retain_segments(sel_verts, initial_coords, mw):
@@ -548,7 +551,7 @@ def build_loft_surface(all_rings, initial_coords):
 def twist_apply_blend_axis(ring_data_list, non_ring_initial_coords, sym_verts, sym_axes,
                            mw, mwi, delta_degrees, retain_shape=False, vert_weights=None):
     ''' Move non-ring vertices to follow the twist of the surrounding complete rings. '''
-    mx, my, mz = sym_axes
+    mx, my, mz, to_mirror, from_mirror = sym_axes
 
     # Flat lookup, used for retain_shape distances.
     ring_init_lookup = {}
@@ -691,16 +694,18 @@ def twist_apply_blend_axis(ring_data_list, non_ring_initial_coords, sym_verts, s
             v.co = mwi @ (xform @ ws)
 
     for v in sym_verts:
-        if mx: v.co.x = 0.0
-        if my: v.co.y = 0.0
-        if mz: v.co.z = 0.0
+        co = to_mirror @ v.co
+        if mx: co.x = 0.0
+        if my: co.y = 0.0
+        if mz: co.z = 0.0
+        v.co = from_mirror @ co
 
 
 def twist_apply(bm, em, mw, mwi, initial_coords, sym_verts, sym_axes, normal, center, delta_degrees,
                 snap_fn=None, loop_params=None, retain_segments=None, finalize=True, vert_weights=None):
     ''' Rotate verts by delta_degrees around normal through center. '''
     if not normal: return
-    mx, my, mz = sym_axes
+    mx, my, mz, to_mirror, from_mirror = sym_axes
 
     if loop_params is not None:
         # Arc-length parameterised slide along the original polygon
@@ -763,9 +768,11 @@ def twist_apply(bm, em, mw, mwi, initial_coords, sym_verts, sym_axes, normal, ce
                     v.co = mwi @ snapped
 
     for v in sym_verts:
-        if mx: v.co.x = 0.0
-        if my: v.co.y = 0.0
-        if mz: v.co.z = 0.0
+        co = to_mirror @ v.co
+        if mx: co.x = 0.0
+        if my: co.y = 0.0
+        if mz: co.z = 0.0
+        v.co = from_mirror @ co
     if finalize:
         bm.normal_update()
         bmesh.update_edit_mesh(em, loop_triangles=False)
@@ -878,7 +885,7 @@ class RFOperator_TwistLoop(RFOperator_Invoke):
           ring_groups - One dict per BFS level sub-loop so each ring has its own rotation axis
           bfs_non_ring_coords - {v: co0} for BFS-unreachable verts
           bfs_non_ring_sym - sym-vert subset of the above.
-          sym_axes - (mx, my, mz) mirror flags for the component. '''
+          sym_axes - (mx, my, mz, to_mirror, from_mirror) mirror flags and mirror-space matrices. '''
         components = []
         for component_verts in get_vert_connected(sel_verts):
             if len(component_verts) < 3: continue
@@ -1208,7 +1215,7 @@ class RFOperator_TwistLoop(RFOperator_Invoke):
                 bary_embeddings      = cd.get('bary_embeddings', {})
                 bary_fallback_coords = cd.get('bary_fallback_coords', {})
                 beyond_loft          = cd.get('beyond_loft', {})
-                mx, my, mz = cd['sym_axes']
+                mx, my, mz, to_mirror, from_mirror = cd['sym_axes']
                 sym_all = set(cd['bfs_non_ring_sym'])
                 for rd in broken_rings:
                     sym_all.update(rd['sym_verts'])
@@ -1234,9 +1241,11 @@ class RFOperator_TwistLoop(RFOperator_Invoke):
 
                 # Symmetry clamp for all non-ring sym verts.
                 for v in sym_all:
-                    if mx: v.co.x = 0.0
-                    if my: v.co.y = 0.0
-                    if mz: v.co.z = 0.0
+                    co = to_mirror @ v.co
+                    if mx: co.x = 0.0
+                    if my: co.y = 0.0
+                    if mz: co.z = 0.0
+                    v.co = from_mirror @ co
             else:
                 # No complete rings at all (plain non-loop selection).
                 # Fall back to per-ring rotation / retain_segments so verts move.

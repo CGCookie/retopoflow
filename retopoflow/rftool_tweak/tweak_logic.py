@@ -36,7 +36,7 @@ from ..common.accel import EdgeMarkAccel, SourceAccel, Accel, SourceCache, Verts
 from ..common.drawing import Drawing, CC_2D_POINTS
 from ...addon_common.common.colors import Color4
 from ..common.bmesh import get_bmesh_emesh, is_bmvert_boundary, is_bmvert_corner, bmv_co_isnan, get_bmv_avg_edge_len, get_bmv_next_loop_vert, get_loop_rail_verts
-from ..common.object import mirror_settings
+from ..common.object import mirror_settings, mirror_matrices
 from ..common.bmesh_attributes import (
     is_bmvert_on_edgemark, is_bmedge_edgemark, BMMarking,
     is_bmvert_pinned, is_bmvert_creased,
@@ -60,6 +60,10 @@ class Tweak_Logic(SourceSnapMixin):
     mirror : set[str]
     mirror_clip : bool
     mirror_threshold : Vector
+    mirror_to : Matrix
+    mirror_from : Matrix
+    mirror_M : Matrix
+    mirror_Mi : Matrix
 
     rf_options : PropertyGroup
 
@@ -140,9 +144,11 @@ class Tweak_Logic(SourceSnapMixin):
         self.matrix_world_inv = self.matrix_world.inverted_safe()
 
         self.mirror, self.mirror_threshold, self.mirror_clip = mirror_settings(context)
+        self.mirror_to, self.mirror_from = mirror_matrices(context)
+        self.mirror_M, self.mirror_Mi = self.matrix_world @ self.mirror_from, self.mirror_to @ self.matrix_world_inv
 
         boundary, crease, sharp, seam, bevel = EdgeMarkAccel.build_all(
-            self.bm, self.mirror, self.mirror_threshold, self.mirror_clip,
+            self.bm, self.mirror, self.mirror_threshold, self.mirror_clip, self.mirror_to,
             slide_boundary = self.mask_opt('boundary') == 'SLIDE',
             slide_creases  = self.mask_opt('creases')  == 'SLIDE',
             slide_sharps   = self.mask_opt('sharps')   == 'SLIDE',
@@ -289,7 +295,7 @@ class Tweak_Logic(SourceSnapMixin):
             self.verts_filtered = [ bmv for bmv in self.verts_filtered if not is_bmvert_corner(bmv) ]
         # Tier 3: attribute check + possible hidden-edge scan
         if self.mask_opt('boundary') == 'EXCLUDE':
-            self.verts_filtered = [ bmv for bmv in self.verts_filtered if not is_bmvert_boundary(bmv, self.mirror, self.mirror_threshold, self.mirror_clip) ]
+            self.verts_filtered = [ bmv for bmv in self.verts_filtered if not is_bmvert_boundary(bmv, self.mirror, self.mirror_threshold, self.mirror_clip, self.mirror_to) ]
         if self.mask_opt('symmetry') == 'EXCLUDE':
             self.verts_filtered = [ bmv for bmv in self.verts_filtered if not is_bmvert_on_symmetry_plane(bmv) ]
         # Tier 4: layer dict-lookup + vert data access
@@ -654,7 +660,7 @@ class Tweak_Logic(SourceSnapMixin):
             return True
         if self.mask_opt('boundary') == 'SLIDE' and is_bmvert_corner(bmv):
             return True
-        if self.mask_opt('boundary') == 'EXCLUDE' and is_bmvert_boundary(bmv, self.mirror, self.mirror_threshold, self.mirror_clip):
+        if self.mask_opt('boundary') == 'EXCLUDE' and is_bmvert_boundary(bmv, self.mirror, self.mirror_threshold, self.mirror_clip, self.mirror_to):
             return True
         if self.exclude_opt('pinned') and is_bmvert_pinned(self.bm, bmv, ensure_lookup_table=False):
             return True
@@ -730,9 +736,10 @@ class Tweak_Logic(SourceSnapMixin):
         reference side so verts that start on a mirror plane stay on it. '''
         if not self.mirror:
             return new_co
-        M, Mi = self.matrix_world, self.matrix_world_inv
-        co_orig = Vector(bmv.co)
-        co = Vector(new_co)
+        # work in mirror space where the mirror planes are the axis planes
+        M, Mi = self.mirror_M, self.mirror_Mi
+        co_orig = self.mirror_to @ bmv.co
+        co = self.mirror_to @ new_co
         t = self.mirror_threshold
         zero = {
             'x': ('x' in self.mirror and (sign_threshold(co.x, t.x) != sign_threshold(co_orig.x, t.x) or sign_threshold(co_orig.x, t.x) == 0)),
@@ -754,7 +761,7 @@ class Tweak_Logic(SourceSnapMixin):
         if zero['x']: co.x = 0
         if zero['y']: co.y = 0
         if zero['z']: co.z = 0
-        return co
+        return self.mirror_from @ co
 
 
     # -------------------------------------------------------------------------
@@ -977,12 +984,15 @@ class Tweak_Logic(SourceSnapMixin):
                         new_co = snapped_co
 
             if self.mirror:
-                co = Vector(new_co)
+                # work in mirror space where the mirror planes are the axis planes
+                Mm, Mmi = self.mirror_M, self.mirror_Mi
+                co = self.mirror_to @ new_co
+                co_orig_m = self.mirror_to @ co_orig
                 t = self.mirror_threshold
                 zero = {
-                    'x': ('x' in self.mirror and (sign_threshold(co.x, t.x) != sign_threshold(co_orig.x, t.x) or sign_threshold(co_orig.x, t.x) == 0)),
-                    'y': ('y' in self.mirror and (sign_threshold(co.y, t.y) != sign_threshold(co_orig.y, t.y) or sign_threshold(co_orig.y, t.y) == 0)),
-                    'z': ('z' in self.mirror and (sign_threshold(co.z, t.z) != sign_threshold(co_orig.z, t.z) or sign_threshold(co_orig.z, t.z) == 0)),
+                    'x': ('x' in self.mirror and (sign_threshold(co.x, t.x) != sign_threshold(co_orig_m.x, t.x) or sign_threshold(co_orig_m.x, t.x) == 0)),
+                    'y': ('y' in self.mirror and (sign_threshold(co.y, t.y) != sign_threshold(co_orig_m.y, t.y) or sign_threshold(co_orig_m.y, t.y) == 0)),
+                    'z': ('z' in self.mirror and (sign_threshold(co.z, t.z) != sign_threshold(co_orig_m.z, t.z) or sign_threshold(co_orig_m.z, t.z) == 0)),
                 }
                 # iteratively zero out the component
                 for _ in range(1000):
@@ -990,15 +1000,15 @@ class Tweak_Logic(SourceSnapMixin):
                     if zero['x']: co.x, d = co.x * 0.95, max(abs(co.x), d)
                     if zero['y']: co.y, d = co.y * 0.95, max(abs(co.y), d)
                     if zero['z']: co.z, d = co.z * 0.95, max(abs(co.z), d)
-                    co_world = M @ Vector((*co, 1.0))
+                    co_world = Mm @ Vector((*co, 1.0))
                     co_world_snapped = nearest_point_valid_sources(context, point_to_bvec3(co_world), world=True, sources=self.sources, respect_clip_planes=True)
                     if not co_world_snapped: continue
-                    co = Mi @ co_world_snapped
+                    co = Mmi @ co_world_snapped
                     if d < 0.001: break  # break out if change was below threshold
                 if zero['x']: co.x = 0
                 if zero['y']: co.y = 0
                 if zero['z']: co.z = 0
-                new_co = co
+                new_co = self.mirror_from @ co
 
 
             if new_co: self.moved.write(bmv, new_co)

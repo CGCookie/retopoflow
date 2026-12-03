@@ -45,7 +45,7 @@ from ..common.bmesh import (
     get_bmesh_emesh, BMVertLayer_Int, is_bmvert_corner,
     bmes_shared_bmv, bme_unshared_bmv, bmvs_shared_bme, wind_bmfs_to_match_neighbors,
 )
-from ..common.object import mirror_threshold
+from ..common.object import mirror_threshold, mirror_matrices
 from ..common.bmesh_maths import (
     orient_bmf_normals, check_bmf_normals, fit_plane_of_verts, compute_n, order_rings_along_axis,
 )
@@ -1782,6 +1782,7 @@ class LegacyPatches_Logic:
                    if rf_is_running() else [])
         mirror_axes = active_mirror_axes(context)
         mirror_tol = mirror_threshold(context) or 0.0
+        to_mirror, from_mirror = mirror_matrices(context)
 
         # Source feature snapping
         feature_accel = SourceCache.get(context) if sources else None
@@ -1848,21 +1849,23 @@ class LegacyPatches_Logic:
 
         def sym_axes(co):
             ''' Mirror planes this point sits on. '''
-            return frozenset(a for a in mirror_axes if sign_threshold(getattr(co, a), mirror_tol) == 0)
+            co_m = to_mirror @ co
+            return frozenset(a for a in mirror_axes if sign_threshold(getattr(co_m, a), mirror_tol) == 0)
 
         def to_planes(co, axes):
             ''' Pin onto the given mirror planes, re-snapping so the point stays on the source. '''
             if not axes: return co
-            for a in axes: setattr(co, a, 0.0)
-            co = snap(co)
-            for a in axes: setattr(co, a, 0.0)
-            return co
+            co_m = to_mirror @ co
+            for a in axes: setattr(co_m, a, 0.0)
+            co_m = to_mirror @ snap(from_mirror @ co_m)
+            for a in axes: setattr(co_m, a, 0.0)
+            return from_mirror @ co_m
 
         def shape_side(pts):
             ''' Per mirror axis, which side of the plane the shape's boundary is on; 0 when it straddles it. '''
             side = {}
             for a in mirror_axes:
-                votes = [ s for v in pts if (s := sign_threshold(getattr(co_of(v), a), mirror_tol)) != 0 ]
+                votes = [ s for v in pts if (s := sign_threshold(getattr(to_mirror @ co_of(v), a), mirror_tol)) != 0 ]
                 pos = sum(1 for s in votes if s > 0)
                 neg = len(votes) - pos
                 side[a] = 1 if not votes else (0 if (pos and neg) else (1 if pos else -1))
@@ -1880,9 +1883,11 @@ class LegacyPatches_Logic:
             co = snap(co, normal_world, cap, ray=ray, missed=missed)
             for a, s in side.items():
                 if not s: continue
-                sv = sign_threshold(getattr(co, a), mirror_tol)
+                co_m = to_mirror @ co
+                sv = sign_threshold(getattr(co_m, a), mirror_tol)
                 if sv == 0:
-                    setattr(co, a, 0.0)
+                    setattr(co_m, a, 0.0)
+                    co = from_mirror @ co_m
                 elif sv == -s:
                     co = to_planes(co, (a,))    # landed on the wrong side: clamp onto the plane
             return co

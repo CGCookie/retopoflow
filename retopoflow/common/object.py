@@ -21,7 +21,7 @@ Created by Jonathan Denning, Jonathan Lampel
 
 import bpy
 from bpy.types import Context, MirrorModifier
-from mathutils import Vector
+from mathutils import Matrix, Vector
 from collections.abc import Iterator
 
 
@@ -44,8 +44,22 @@ def iter_mirror_modifiers(obj : bpy.types.Object|None) -> Iterator[MirrorModifie
 def mirror_threshold(context: Context) -> float|None:
     return next((mod.merge_threshold for mod in iter_mirror_modifiers(context.edit_object)), None)
 
+def mirror_space_object(context: Context) -> bpy.types.Object:
+    ''' The object whose local axis planes are the mirror planes. '''
+    mod = next(iter_mirror_modifiers(context.edit_object), None)
+    return (mod.mirror_object if mod else None) or context.edit_object
+
+def mirror_matrices(context: Context) -> tuple[Matrix, Matrix]:
+    ''' Matrices from edit-object local space to mirror space and back.
+    Mirror tests compare mirror-space coordinates against 0. '''
+    obj = context.edit_object
+    space = mirror_space_object(context)
+    if space == obj: return Matrix.Identity(4), Matrix.Identity(4)
+    to_mirror = space.matrix_world.inverted_safe() @ obj.matrix_world
+    return to_mirror, to_mirror.inverted_safe()
+
 def mirror_settings(context: Context) -> tuple[set[str], Vector, bool]:
-    ''' The clipping Mirror modifier's (axes, local-space threshold, clip) for the edit object. '''
+    ''' The clipping Mirror modifier's (axes, mirror-space threshold, clip) for the edit object. '''
     axes, threshold, clip = set(), Vector((0, 0, 0)), False
     for mod in context.edit_object.modifiers:
         if mod.type != 'MIRROR': continue
@@ -53,7 +67,7 @@ def mirror_settings(context: Context) -> tuple[set[str], Vector, bool]:
         if mod.use_axis[0]: axes.add('x')
         if mod.use_axis[1]: axes.add('y')
         if mod.use_axis[2]: axes.add('z')
-        mt, s = mod.merge_threshold, context.edit_object.scale
+        mt, s = mod.merge_threshold, mirror_space_object(context).scale
         threshold = Vector((
             mt / s.x if s.x else 0.0,
             mt / s.y if s.y else 0.0,

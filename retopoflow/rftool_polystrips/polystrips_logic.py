@@ -34,7 +34,7 @@ from ..common.bmesh import (
     bme_vector,
     bme_length,
 )
-from ..common.object import has_mirror_x, has_mirror_y, has_mirror_z, mirror_threshold
+from ..common.object import has_mirror_x, has_mirror_y, has_mirror_z, mirror_threshold, mirror_matrices
 from ..common.bmesh_maths import (
     find_point_at,
     find_closest_point,
@@ -886,51 +886,56 @@ class PolyStrips_Logic:
         if has_mirror_z(context): self.mirror.add('z')
         self.show_mirror_correct = bool(self.mirror)
         self.mirror_threshold = mirror_threshold(context)
+        # side tests work in mirror space, where the mirror planes are the axis planes
+        self.mirror_to, self.mirror_from = mirror_matrices(context)
         mirror_counts = {'x':[0,0,0], 'y':[0,0,0], 'z':[0,0,0]}
         self.mirror_side = Vector((1,1,1))
         if self.mirror:
+            stroke3D_m = [ self.mirror_to @ co for co in self.stroke3D_local ]
             match self.mirror_correct:
                 case 'FIRST':
+                    point3D_0_m = self.mirror_to @ self.point3D_0
                     if 'x' in self.mirror:
-                        self.mirror_side.x = sign_threshold(self.point3D_0.x, self.mirror_threshold) or 1
+                        self.mirror_side.x = sign_threshold(point3D_0_m.x, self.mirror_threshold) or 1
                         # self.mirror_side.x = next((s for co in self.stroke3D_local if (s := sign_threshold(co.x, self.mirror_threshold)) != 0), 1)
                     if 'y' in self.mirror:
-                        self.mirror_side.y = sign_threshold(self.point3D_0.y, self.mirror_threshold) or 1
+                        self.mirror_side.y = sign_threshold(point3D_0_m.y, self.mirror_threshold) or 1
                         # self.mirror_side.y = next((s for co in self.stroke3D_local if (s := sign_threshold(co.y, self.mirror_threshold)) != 0), 1)
                     if 'z' in self.mirror:
-                        self.mirror_side.z = sign_threshold(self.point3D_0.z, self.mirror_threshold) or 1
+                        self.mirror_side.z = sign_threshold(point3D_0_m.z, self.mirror_threshold) or 1
                         # self.mirror_side.z = next((s for co in self.stroke3D_local if (s := sign_threshold(co.z, self.mirror_threshold)) != 0), 1)
                 case 'LAST':
+                    point3D_1_m = self.mirror_to @ self.point3D_1
                     if 'x' in self.mirror:
-                        self.mirror_side.x = sign_threshold(self.point3D_1.x, self.mirror_threshold) or 1
+                        self.mirror_side.x = sign_threshold(point3D_1_m.x, self.mirror_threshold) or 1
                         # self.mirror_side.x = next((s for co in self.stroke3D_local[::-1] if (s := sign_threshold(co.x, self.mirror_threshold)) != 0), 1)
                     if 'y' in self.mirror:
-                        self.mirror_side.y = sign_threshold(self.point3D_1.y, self.mirror_threshold) or 1
+                        self.mirror_side.y = sign_threshold(point3D_1_m.y, self.mirror_threshold) or 1
                         # self.mirror_side.y = next((s for co in self.stroke3D_local[::-1] if (s := sign_threshold(co.y, self.mirror_threshold)) != 0), 1)
                     if 'z' in self.mirror:
-                        self.mirror_side.z = sign_threshold(self.point3D_1.z, self.mirror_threshold) or 1
+                        self.mirror_side.z = sign_threshold(point3D_1_m.z, self.mirror_threshold) or 1
                         # self.mirror_side.z = next((s for co in self.stroke3D_local[::-1] if (s := sign_threshold(co.z, self.mirror_threshold)) != 0), 1)
                 case 'MOST':
                     if 'x' in self.mirror:
-                        count_neg = sum(1 if sign_threshold(co.x, self.mirror_threshold) < 0 else 0 for co in self.stroke3D_local)
-                        count_pos = sum(1 if sign_threshold(co.x, self.mirror_threshold) > 0 else 0 for co in self.stroke3D_local)
+                        count_neg = sum(1 if sign_threshold(co.x, self.mirror_threshold) < 0 else 0 for co in stroke3D_m)
+                        count_pos = sum(1 if sign_threshold(co.x, self.mirror_threshold) > 0 else 0 for co in stroke3D_m)
                         if count_neg > count_pos: self.mirror_side.x = -1
                     if 'y' in self.mirror:
-                        count_neg = sum(1 if sign_threshold(co.y, self.mirror_threshold) < 0 else 0 for co in self.stroke3D_local)
-                        count_pos = sum(1 if sign_threshold(co.y, self.mirror_threshold) > 0 else 0 for co in self.stroke3D_local)
+                        count_neg = sum(1 if sign_threshold(co.y, self.mirror_threshold) < 0 else 0 for co in stroke3D_m)
+                        count_pos = sum(1 if sign_threshold(co.y, self.mirror_threshold) > 0 else 0 for co in stroke3D_m)
                         if count_neg > count_pos: self.mirror_side.y = -1
                     if 'z' in self.mirror:
-                        count_neg = sum(1 if sign_threshold(co.z, self.mirror_threshold) < 0 else 0 for co in self.stroke3D_local)
-                        count_pos = sum(1 if sign_threshold(co.z, self.mirror_threshold) > 0 else 0 for co in self.stroke3D_local)
+                        count_neg = sum(1 if sign_threshold(co.z, self.mirror_threshold) < 0 else 0 for co in stroke3D_m)
+                        count_pos = sum(1 if sign_threshold(co.z, self.mirror_threshold) > 0 else 0 for co in stroke3D_m)
                         if count_neg > count_pos: self.mirror_side.z = -1
 
             self.stroke3D_local = [
-                co * Vector((
+                self.mirror_from @ (co * Vector((
                     0 if 'x' in self.mirror and sign_threshold(co.x, self.mirror_threshold) != self.mirror_side.x else 1,
                     0 if 'y' in self.mirror and sign_threshold(co.y, self.mirror_threshold) != self.mirror_side.y else 1,
                     0 if 'z' in self.mirror and sign_threshold(co.z, self.mirror_threshold) != self.mirror_side.z else 1,
-                ))
-                for co in self.stroke3D_local
+                )))
+                for co in stroke3D_m
             ]
 
 
@@ -1005,7 +1010,9 @@ class PolyStrips_Logic:
 
         # break stroke into segments. Cached, since this raycasts a normal at nearly every point
         # along the raw stroke, but its result only ever changes with split_angle or mirror settings.
-        stroke_angles_key = (self.split_angle, frozenset(self.mirror), tuple(self.mirror_side), self.mirror_threshold)
+        stroke_angles_key = (
+            self.split_angle, frozenset(self.mirror), tuple(self.mirror_side), self.mirror_threshold, tuple(map(tuple, self.mirror_to))
+        )
         if self._stroke_angles_cache_key == stroke_angles_key:
             strips, bend_indices = self._stroke_angles_cache
         else:
@@ -1206,15 +1213,16 @@ class PolyStrips_Logic:
                 # v is a fraction (0..1) along this segment's own samples
                 return width_at(lerp(v, seg_start_length, seg_end_length) / total_length)
 
+            first_m, last_m = self.mirror_to @ stroke3D_local[0], self.mirror_to @ stroke3D_local[-1]
             snap_beginning = (
-                is_first and 'x' in self.mirror and sign_threshold(stroke3D_local[0].x, self.mirror_threshold) == 0,
-                is_first and 'y' in self.mirror and sign_threshold(stroke3D_local[0].y, self.mirror_threshold) == 0,
-                is_first and 'z' in self.mirror and sign_threshold(stroke3D_local[0].z, self.mirror_threshold) == 0,
+                is_first and 'x' in self.mirror and sign_threshold(first_m.x, self.mirror_threshold) == 0,
+                is_first and 'y' in self.mirror and sign_threshold(first_m.y, self.mirror_threshold) == 0,
+                is_first and 'z' in self.mirror and sign_threshold(first_m.z, self.mirror_threshold) == 0,
             )
             snap_ending = (
-                is_last and 'x' in self.mirror and sign_threshold(stroke3D_local[-1].x, self.mirror_threshold) == 0,
-                is_last and 'y' in self.mirror and sign_threshold(stroke3D_local[-1].y, self.mirror_threshold) == 0,
-                is_last and 'z' in self.mirror and sign_threshold(stroke3D_local[-1].z, self.mirror_threshold) == 0,
+                is_last and 'x' in self.mirror and sign_threshold(last_m.x, self.mirror_threshold) == 0,
+                is_last and 'y' in self.mirror and sign_threshold(last_m.y, self.mirror_threshold) == 0,
+                is_last and 'z' in self.mirror and sign_threshold(last_m.z, self.mirror_threshold) == 0,
             )
 
             snap0 = snap1 = None
@@ -1482,9 +1490,11 @@ class PolyStrips_Logic:
                 `clamp` zeroes verts onto an active mirror plane.'''
                 def clamped(co):
                     if clamp:
+                        co = self.mirror_to @ co
                         if clamp[0]: co.x = 0
                         if clamp[1]: co.y = 0
                         if clamp[2]: co.z = 0
+                        co = self.mirror_from @ co
                     return co
                 made = (self.bm.verts.new(clamped(p + r * w)), self.bm.verts.new(clamped(p - r * w)))
                 rail_snaps.extend((bmv, n, 2 * w) for bmv in made)
@@ -1656,13 +1666,13 @@ class PolyStrips_Logic:
             for bmvs_ in bmvs:
                 for bmv in bmvs_:
                     if bmv in existing_bmvs: continue
-                    co = bmv.co
+                    co = self.mirror_to @ bmv.co
                     v = Vector((
                         0 if 'x' in m and sign_threshold(co.x, mt) != mx else 1,
                         0 if 'y' in m and sign_threshold(co.y, mt) != my else 1,
                         0 if 'z' in m and sign_threshold(co.z, mt) != mz else 1,
                     ))
-                    bmv.co = v * co
+                    bmv.co = self.mirror_from @ (v * co)
 
 
             ######################################################

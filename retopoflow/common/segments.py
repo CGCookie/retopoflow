@@ -34,7 +34,7 @@ from ..common.bmesh import (
     bme_length,
     get_boundary_strips_cycles,
 )
-from ..common.object import has_mirror_x, has_mirror_y, has_mirror_z, mirror_threshold
+from ..common.object import has_mirror_x, has_mirror_y, has_mirror_z, mirror_threshold, mirror_matrices
 from ..common.bmesh_maths import orient_bmf_normals
 from ..common.bmesh_attributes import interp_bmvert_from_bmverts, bme_has_attributes
 from ..common.curves import (
@@ -175,9 +175,10 @@ def pin_to_mirror_planes(context : Context, verts, mirror_axes : frozenset):
     ''' Move any vert that landed within the mirror threshold of an active mirror plane exactly onto it. '''
     if not mirror_axes: return
     mt = mirror_threshold(context)
+    to_mirror, from_mirror = mirror_matrices(context)
     for v in verts:
-        co = v.co
-        v.co = Vector((
+        co = to_mirror @ v.co
+        v.co = from_mirror @ Vector((
             0 if 'x' in mirror_axes and sign_threshold(co.x, mt) == 0 else co.x,
             0 if 'y' in mirror_axes and sign_threshold(co.y, mt) == 0 else co.y,
             0 if 'z' in mirror_axes and sign_threshold(co.z, mt) == 0 else co.z,
