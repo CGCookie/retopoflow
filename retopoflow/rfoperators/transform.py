@@ -44,6 +44,9 @@ from ..common.raycast import (
     region_2d_to_location_3d_stable,
     nearest_point_valid_sources,
     nearest_normal_valid_sources,
+    slide_onto_mirror_planes,
+    source_xform_tuple,
+    iter_all_valid_sources,
     MatrixInfo,
 )
 from ..common.maths import (
@@ -394,6 +397,8 @@ class RFOperator_Translate(SourceSnapMixin, RFOperator):
         self.mirror, self.mirror_threshold, self.mirror_clip = mirror_settings(context)
         self.mirror_to, self.mirror_from = mirror_matrices(context)
         self.mirror_M, self.mirror_Mi = self.matrix_world @ self.mirror_from, self.mirror_to @ self.matrix_world_inv
+        # list the sources once per grab, not once per query
+        self.sources = [source_xform_tuple(obj) for obj in iter_all_valid_sources(context)]
 
         self.bmfs = [(bmf, Vector(bmf.normal)) for bmf in { bmf for bmv in self.bmvs for bmf in bmv.link_faces }]
         self.mouse = Vector((event.mouse_region_x, event.mouse_region_y))
@@ -597,13 +602,13 @@ class RFOperator_Translate(SourceSnapMixin, RFOperator):
                 # No far-hit cap here, so this is the plain raycast with a nearest surface at current depth fallback.
                 co = raycast_point_capped_valid_sources(
                     context, co2d_orig + delta * factor, self.matrix_world @ self.last_success[bmv],
-                    respect_clip_planes=True,
+                    sources=self.sources, respect_clip_planes=True,
                 )
                 if not co:
                     co = self.last_success[bmv]
             elif self.snap_method == 'NEAREST':
                 co_world = region_2d_to_location_3d_stable(context.region, context.region_data, co2d_orig + delta * factor, self.matrix_world @ co_orig)
-                co_snapped = nearest_point_valid_sources(context, co_world, world=True, respect_clip_planes=True) if co_world else None
+                co_snapped = nearest_point_valid_sources(context, co_world, world=True, sources=self.sources, respect_clip_planes=True) if co_world else None
                 co = self.matrix_world_inv @ co_snapped if co_snapped else self.last_success[bmv]
 
             if self.mirror:
@@ -612,25 +617,12 @@ class RFOperator_Translate(SourceSnapMixin, RFOperator):
                 co = self.mirror_to @ co
                 co_orig = self.mirror_to @ co_orig
                 t = self.mirror_threshold
-                zero = {
-                    'x': ('x' in self.mirror and (abs(co_orig.x) <= t or co.x * co_orig.x < 0)),
-                    'y': ('y' in self.mirror and (abs(co_orig.y) <= t or co.y * co_orig.y < 0)),
-                    'z': ('z' in self.mirror and (abs(co_orig.z) <= t or co.z * co_orig.z < 0)),
-                }
-                # iteratively zero out the component
-                for _ in range(1000):
-                    d = 0
-                    if zero['x']: co.x, d = co.x * 0.95, max(abs(co.x), d)
-                    if zero['y']: co.y, d = co.y * 0.95, max(abs(co.y), d)
-                    if zero['z']: co.z, d = co.z * 0.95, max(abs(co.z), d)
-                    co_world = Mm @ Vector((*co, 1.0))
-                    co_world_snapped = nearest_point_valid_sources(context, co_world.xyz / co_world.w, world=True, respect_clip_planes=True)
-                    if not co_world_snapped: break
-                    co = Mmi @ co_world_snapped
-                    if d < 0.001: break  # break out if change was below threshold
-                if zero['x']: co.x = 0
-                if zero['y']: co.y = 0
-                if zero['z']: co.z = 0
+                zero = (
+                    ('x' in self.mirror and (abs(co_orig.x) <= t or co.x * co_orig.x < 0)),
+                    ('y' in self.mirror and (abs(co_orig.y) <= t or co.y * co_orig.y < 0)),
+                    ('z' in self.mirror and (abs(co_orig.z) <= t or co.z * co_orig.z < 0)),
+                )
+                if any(zero): co = slide_onto_mirror_planes(context, co, zero, Mm, Mmi, self.sources)
                 co = self.mirror_from @ co
 
             # Source feature snapping

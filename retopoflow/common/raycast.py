@@ -954,6 +954,29 @@ def nearest_point_valid_sources(
         hit = Mi_eo @ hit
     return point_to_bvec3(hit)
 
+def slide_onto_mirror_planes(context : Context, co : Vector, zero : tuple[bool, bool, bool], M : Matrix, Mi : Matrix, sources : Sequence[tuple]) -> Vector:
+    ''' Slide mirror-space co onto the mirror planes flagged in zero (x, y, z), keeping it on the sources.
+    M and Mi map mirror space to world and back. '''
+    co = co.copy()
+    d_best, stalled = float('inf'), 0
+    for _ in range(1000):
+        d = 0
+        if zero[0]: co.x, d = co.x * 0.95, max(abs(co.x), d)
+        if zero[1]: co.y, d = co.y * 0.95, max(abs(co.y), d)
+        if zero[2]: co.z, d = co.z * 0.95, max(abs(co.z), d)
+        co_world_snapped = nearest_point_valid_sources(context, M @ co, world=True, sources=sources, respect_clip_planes=True)
+        if not co_world_snapped: break
+        co = Mi @ co_world_snapped
+        if d < 0.001: break
+        # stop when the surface keeps pushing co back off the plane
+        if d < 0.999 * d_best: d_best, stalled = d, 0
+        else: stalled += 1
+        if stalled > 5: break
+    if zero[0]: co.x = 0
+    if zero[1]: co.y = 0
+    if zero[2]: co.z = 0
+    return co
+
 def nearest_normal_valid_sources(context, point_world, *, world=True):
     best_no_world = None
     best_obj = None

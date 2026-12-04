@@ -43,7 +43,7 @@ from ..common.snapping import source_snap_settings, source_snap_radius, SNAP_TO_
 from ..common.operator import RFOperator, RFOperator_Invoke, RFKeyMaps, execute_operator, Operator_Execute_Function, rf_is_running
 from ..common.orientation import cycle_axis_constraint, reset_axis_constraint
 from ..common.raycast import (
-    raycast_point_valid_sources, nearest_point_valid_sources, iter_all_valid_sources,
+    raycast_point_valid_sources, nearest_point_valid_sources, iter_all_valid_sources, slide_onto_mirror_planes,
     mouse_from_event, region_2d_to_location_3d_stable, ray_from_point, source_xform_tuple,
 )
 from ..common.curves import (
@@ -920,25 +920,12 @@ def create_curve_edit_logic(idname : str, label : str, description : str, *,
             co = self.mirror_to @ co
             pt_edit_orig = self.mirror_to @ pt_edit_orig
             th = self.mirror_threshold
-            zero = {
-                'x': ('x' in self.mirror and (abs(pt_edit_orig.x) <= th or co.x * pt_edit_orig.x < 0)),
-                'y': ('y' in self.mirror and (abs(pt_edit_orig.y) <= th or co.y * pt_edit_orig.y < 0)),
-                'z': ('z' in self.mirror and (abs(pt_edit_orig.z) <= th or co.z * pt_edit_orig.z < 0)),
-            }
-            # iteratively zero out the component
-            for _ in range(1000):
-                d = 0
-                if zero['x']: co.x, d = co.x * 0.95, max(abs(co.x), d)
-                if zero['y']: co.y, d = co.y * 0.95, max(abs(co.y), d)
-                if zero['z']: co.z, d = co.z * 0.95, max(abs(co.z), d)
-                co_world = M @ Vector((*co, 1.0))
-                co_world_snapped = nearest_point_valid_sources(context, co_world.xyz / co_world.w, world=True, sources=self.sources, respect_clip_planes=True)
-                if not co_world_snapped: break
-                co = Mi @ co_world_snapped
-                if d < 0.001: break  # break out if change was below threshold
-            if zero['x']: co.x = 0
-            if zero['y']: co.y = 0
-            if zero['z']: co.z = 0
+            zero = (
+                ('x' in self.mirror and (abs(pt_edit_orig.x) <= th or co.x * pt_edit_orig.x < 0)),
+                ('y' in self.mirror and (abs(pt_edit_orig.y) <= th or co.y * pt_edit_orig.y < 0)),
+                ('z' in self.mirror and (abs(pt_edit_orig.z) <= th or co.z * pt_edit_orig.z < 0)),
+            )
+            if any(zero): co = slide_onto_mirror_planes(context, co, zero, M, Mi, self.sources)
             return self.mirror_from @ co
 
         def _relax_interior(self, context, iterations):

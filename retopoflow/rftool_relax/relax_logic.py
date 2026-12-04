@@ -60,6 +60,7 @@ from ..common.maths import (
     point_to_bvec3,
 )
 from ..common.raycast import (
+    slide_onto_mirror_planes,
     source_xform_tuple,
     nearest_point_valid_sources,
     iter_all_valid_sources,
@@ -1853,25 +1854,12 @@ class Relax_Logic(FeatureRunsMixin):
             co = self.mirror_to @ co_snapped
             co_orig = self.mirror_to @ co_orig
             t = self.mirror_threshold
-            zero = {
-                'x': ('x' in self.mirror and (abs(co_orig.x) <= t or co.x * co_orig.x < 0)),
-                'y': ('y' in self.mirror and (abs(co_orig.y) <= t or co.y * co_orig.y < 0)),
-                'z': ('z' in self.mirror and (abs(co_orig.z) <= t or co.z * co_orig.z < 0)),
-            }
-            # iteratively zero out the component
-            for _ in range(1000):
-                d = 0
-                if zero['x']: co.x, d = co.x * 0.95, max(abs(co.x), d)
-                if zero['y']: co.y, d = co.y * 0.95, max(abs(co.y), d)
-                if zero['z']: co.z, d = co.z * 0.95, max(abs(co.z), d)
-                co_world = Mm @ Vector((*co, 1.0))
-                co_world_snapped = nearest_point_valid_sources(context, point_to_bvec3(co_world), world=True, sources=self.sources, respect_clip_planes=True)
-                if not co_world_snapped: continue
-                co = Mmi @ co_world_snapped
-                if d < 0.001: break  # break out if change was below threshold
-            if zero['x']: co.x = 0
-            if zero['y']: co.y = 0
-            if zero['z']: co.z = 0
+            zero = (
+                ('x' in self.mirror and (abs(co_orig.x) <= t or co.x * co_orig.x < 0)),
+                ('y' in self.mirror and (abs(co_orig.y) <= t or co.y * co_orig.y < 0)),
+                ('z' in self.mirror and (abs(co_orig.z) <= t or co.z * co_orig.z < 0)),
+            )
+            if any(zero): co = slide_onto_mirror_planes(context, co, zero, Mm, Mmi, self.sources)
             return self.mirror_from @ co
 
         #MARK: Batched forces

@@ -44,7 +44,7 @@ from ..common.bmesh_attributes import (
 from ..common.maths import point_to_bvec3, direction_to_bvec3, local_to_world
 from ..common.raycast import (
     source_xform_tuple,
-    raycast_valid_sources, nearest_point_valid_sources, raycast_point_capped_valid_sources,
+    raycast_valid_sources, nearest_point_valid_sources, raycast_point_capped_valid_sources, slide_onto_mirror_planes,
     mouse_from_event, iter_all_valid_sources, make_hidden_tester, region_2d_to_location_3d_stable, view_ray,
 )
 
@@ -740,26 +740,13 @@ class Tweak_Logic(SourceSnapMixin):
         co_orig = self.mirror_to @ bmv.co
         co = self.mirror_to @ new_co
         t = self.mirror_threshold
-        zero = {
-            'x': ('x' in self.mirror and (abs(co_orig.x) <= t or co.x * co_orig.x < 0)),
-            'y': ('y' in self.mirror and (abs(co_orig.y) <= t or co.y * co_orig.y < 0)),
-            'z': ('z' in self.mirror and (abs(co_orig.z) <= t or co.z * co_orig.z < 0)),
-        }
-        if not any(zero.values()):
-            return new_co
-        for _ in range(1000):
-            d = 0
-            if zero['x']: co.x, d = co.x * 0.95, max(abs(co.x), d)
-            if zero['y']: co.y, d = co.y * 0.95, max(abs(co.y), d)
-            if zero['z']: co.z, d = co.z * 0.95, max(abs(co.z), d)
-            co_world = M @ Vector((*co, 1.0))
-            co_world_snapped = nearest_point_valid_sources(context, point_to_bvec3(co_world), world=True, sources=self.sources, respect_clip_planes=True)
-            if not co_world_snapped: continue
-            co = Mi @ co_world_snapped
-            if d < 0.001: break
-        if zero['x']: co.x = 0
-        if zero['y']: co.y = 0
-        if zero['z']: co.z = 0
+        zero = (
+            ('x' in self.mirror and (abs(co_orig.x) <= t or co.x * co_orig.x < 0)),
+            ('y' in self.mirror and (abs(co_orig.y) <= t or co.y * co_orig.y < 0)),
+            ('z' in self.mirror and (abs(co_orig.z) <= t or co.z * co_orig.z < 0)),
+        )
+        if not any(zero): return new_co
+        co = slide_onto_mirror_planes(context, co, zero, M, Mi, self.sources)
         return self.mirror_from @ co
 
 
@@ -988,25 +975,12 @@ class Tweak_Logic(SourceSnapMixin):
                 co = self.mirror_to @ new_co
                 co_orig_m = self.mirror_to @ co_orig
                 t = self.mirror_threshold
-                zero = {
-                    'x': ('x' in self.mirror and (abs(co_orig_m.x) <= t or co.x * co_orig_m.x < 0)),
-                    'y': ('y' in self.mirror and (abs(co_orig_m.y) <= t or co.y * co_orig_m.y < 0)),
-                    'z': ('z' in self.mirror and (abs(co_orig_m.z) <= t or co.z * co_orig_m.z < 0)),
-                }
-                # iteratively zero out the component
-                for _ in range(1000):
-                    d = 0
-                    if zero['x']: co.x, d = co.x * 0.95, max(abs(co.x), d)
-                    if zero['y']: co.y, d = co.y * 0.95, max(abs(co.y), d)
-                    if zero['z']: co.z, d = co.z * 0.95, max(abs(co.z), d)
-                    co_world = Mm @ Vector((*co, 1.0))
-                    co_world_snapped = nearest_point_valid_sources(context, point_to_bvec3(co_world), world=True, sources=self.sources, respect_clip_planes=True)
-                    if not co_world_snapped: continue
-                    co = Mmi @ co_world_snapped
-                    if d < 0.001: break  # break out if change was below threshold
-                if zero['x']: co.x = 0
-                if zero['y']: co.y = 0
-                if zero['z']: co.z = 0
+                zero = (
+                    ('x' in self.mirror and (abs(co_orig_m.x) <= t or co.x * co_orig_m.x < 0)),
+                    ('y' in self.mirror and (abs(co_orig_m.y) <= t or co.y * co_orig_m.y < 0)),
+                    ('z' in self.mirror and (abs(co_orig_m.z) <= t or co.z * co_orig_m.z < 0)),
+                )
+                if any(zero): co = slide_onto_mirror_planes(context, co, zero, Mm, Mmi, self.sources)
                 new_co = self.mirror_from @ co
 
 
