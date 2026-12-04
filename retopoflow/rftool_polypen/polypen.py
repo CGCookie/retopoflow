@@ -54,7 +54,7 @@ from ..common.interface import draw_tool_settings, draw_tool_panels
 from ..common.bpy_helper import BL_SPACE_TYPES, BL_REGION_TYPES, BL_OPTIONS
 
 from ..preferences import RF_Prefs
-from ..common.raycast import mouse_from_event
+from ..common.raycast import mouse_from_event, listed_sources
 
 from .polypen_logic import PP_Logic
 
@@ -249,12 +249,14 @@ class RFOperator_PolyPen(RFOperator):
                 return {'PASS_THROUGH'}
             self._last_mouse = mouse
 
-        self.logic.update(context, event, self.insert_mode, self.quad_stability, self.quad_preserve, self.constrain_edge_vert, self.use_loop_cuts)
+        with listed_sources(context):
+            self.logic.update(context, event, self.insert_mode, self.quad_stability, self.quad_preserve, self.constrain_edge_vert, self.use_loop_cuts)
         # print(f'PolyPen update: "{self.logic.state.name}"')
 
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS' and event_modifier_check(event, ctrl=True, shift=False, alt=False, oskey=False):
             # print(f'PolyPen commit: "{self.logic.state.name}"')
-            self.logic.commit(context, event)
+            with listed_sources(context):
+                self.logic.commit(context, event)
             return {'RUNNING_MODAL'}
 
         # Redraw on mouse movement, and also whenever the preview changes without movement

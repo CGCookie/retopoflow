@@ -41,7 +41,7 @@ from ..common.drawing import (
 )
 from ..common.maths import Point
 from ..common.operator import RFOperator_Invoke, RFKeyMaps, rf_is_running, hotkey_owns_context, hotkey_operator
-from ..common.raycast import nearest_point_valid_sources, vec_right
+from ..common.raycast import nearest_point_valid_sources, vec_right, listed_sources
 from ..common.snapping import SNAP_TO_ITEMS, build_island_bvh, build_snap_sources, draw_snap_to_props
 
 from ...addon_common.common import bmesh_ops as bmops
@@ -420,7 +420,8 @@ class RFOperator_TopoRotate(RFOperator_Invoke):
             self.rf_report({'ERROR'}, 'Topo Rotate: selection has no single closed perimeter')
             return {'CANCELLED'}
         # delta_angle straight from offset: in a redo there is no mouse to measure against
-        self.apply_offset(context, self.offset, self.offset * 2.0 * math.pi / self.count)
+        with listed_sources(context):
+            self.apply_offset(context, self.offset, self.offset * 2.0 * math.pi / self.count)
         self.zip_patch(context)
         self.release(context)
         return {'FINISHED'}
@@ -460,7 +461,8 @@ class RFOperator_TopoRotate(RFOperator_Invoke):
 
         self.offset = offset
         self.set_header_text(context)
-        self.apply_offset(context, offset, delta_angle)
+        with listed_sources(context):
+            self.apply_offset(context, offset, delta_angle)
         return {'RUNNING_MODAL'}
 
 

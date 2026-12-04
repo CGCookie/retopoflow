@@ -46,6 +46,8 @@ from ..common.raycast import (
     raycast_valid_sources,
     raycast_point_valid_sources,
     raycast_ray_valid_sources,
+    iter_all_valid_sources,
+    listed_sources,
     mouse_from_event,
     ray_from_point,
     region_2d_to_location_3d_stable,
@@ -69,7 +71,7 @@ from ..common.interface import draw_tool_settings, draw_tool_panels
 
 from ..preferences import RF_Prefs
 
-from .contours_logic import Contours_Logic
+from .contours_logic import Contours_Logic, DEBUG_CREATE_OBJECTS
 from functools import wraps
 import itertools
 
@@ -504,7 +506,12 @@ class RFOperator_Contours_Insert(
         logic.span_length           = self.span_length
 
         try:
-            logic.update(context)
+            if DEBUG_CREATE_OBJECTS:
+                # the debug objects get hidden and added during the build, so list sources per query
+                logic.update(context)
+            else:
+                with listed_sources(context):
+                    logic.update(context)
         except Exception as e:
             # TODO: revisit how this issue (#1376) is handled.
             #       right now, the operator is simply cancelled, which could leave mesh in a weird state or remove
@@ -661,15 +668,16 @@ class RFOperator_Contours(RFOperator_Contours_Insert_Properties, RFOperator):
 
     def process_cut(self, context:Context, hit:dict[str,...], plane:Plane, mouse0:Vector, mouse1:Vector):
         n = 25
+        sources = [(obj,) for obj in iter_all_valid_sources(context)]
 
         hits_neg = list(itertools.takewhile(
             bool,
-            (raycast_valid_sources(context, self.v_to_point(-(v+1) / n, mouse0, mouse1), respect_clip_planes=True) for v in range(n)),
+            (raycast_valid_sources(context, self.v_to_point(-(v+1) / n, mouse0, mouse1), respect_clip_planes=True, sources=sources) for v in range(n)),
         ))
-        hit_mid = raycast_valid_sources(context, mouse0 + (mouse1 - mouse0) / 2, respect_clip_planes=True)
+        hit_mid = raycast_valid_sources(context, mouse0 + (mouse1 - mouse0) / 2, respect_clip_planes=True, sources=sources)
         hits_pos = list(itertools.takewhile(
             bool,
-            (raycast_valid_sources(context, self.v_to_point(+(v+1) / n, mouse0, mouse1), respect_clip_planes=True) for v in range(n))
+            (raycast_valid_sources(context, self.v_to_point(+(v+1) / n, mouse0, mouse1), respect_clip_planes=True, sources=sources) for v in range(n))
         ))
         hits = list(itertools.chain(hits_neg, [hit_mid], hits_pos))
 
@@ -679,7 +687,7 @@ class RFOperator_Contours(RFOperator_Contours_Insert_Properties, RFOperator):
             for hit in hits_neg
         ]
         pts_neg_back = [
-            raycast_ray_valid_sources(context, (p + d * 0.0001, d), world=True, respect_clip_planes=True)
+            raycast_ray_valid_sources(context, (p + d * 0.0001, d), world=True, respect_clip_planes=True, sources=sources)
             for (p, d) in rays_neg if p is not None and d is not None
         ]
         rays_pos = [
@@ -687,7 +695,7 @@ class RFOperator_Contours(RFOperator_Contours_Insert_Properties, RFOperator):
             for hit in hits_pos
         ]
         pts_pos_back = [
-            raycast_ray_valid_sources(context, (p + d * 0.0001, d), world=True, respect_clip_planes=True)
+            raycast_ray_valid_sources(context, (p + d * 0.0001, d), world=True, respect_clip_planes=True, sources=sources)
             for (p, d) in rays_pos if p is not None and d is not None
         ]
         points = list(itertools.chain(

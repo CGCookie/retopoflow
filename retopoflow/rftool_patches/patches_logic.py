@@ -56,6 +56,7 @@ from ..common.drawing import Drawing, CC_2D_LINES, CC_2D_POINTS, CC_2D_TRIANGLES
 from ..common.raycast import (
     nearest_point_valid_sources,
     nearest_point_normal_valid_sources,
+    listed_sources,
     Raycast,
     mouse_from_event,
 )
@@ -1827,14 +1828,15 @@ class Patches_Logic:
         Patches_Logic._update_outer_ring(bm, layer)
         Patch_Options.loops_made = 0
 
-        Patches_Logic.patch = Patch(
-            bm,
-            layer,
-            M,
-            Patches_Logic.outer_ring,
-            Patches_Logic.patch,
-            Patches_Logic.new_pvtypes,
-        )
+        with listed_sources(context):
+            Patches_Logic.patch = Patch(
+                bm,
+                layer,
+                M,
+                Patches_Logic.outer_ring,
+                Patches_Logic.patch,
+                Patches_Logic.new_pvtypes,
+            )
 
         Patches_Logic.new_pvtypes = None
 

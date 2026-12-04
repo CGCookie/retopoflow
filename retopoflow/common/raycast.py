@@ -22,6 +22,7 @@ Created by Jonathan Denning, Jonathan Lampel
 import bpy
 
 import math
+from contextlib import contextmanager
 from typing import Callable, TypeAlias, cast
 from collections.abc import Sequence, Iterable
 
@@ -546,7 +547,27 @@ def is_valid_source(context:Context, obj:BObject) -> bool:
             return False
         return True
 
+scoped_sources : list[BObject] | None = None
+
+@contextmanager
+def listed_sources(context:Context):
+    ''' List the valid sources once for every query made inside this block.
+    Only wrap one synchronous call that does not hide, show, add or remove objects. '''
+    global scoped_sources
+    if scoped_sources is not None:
+        # already inside a block
+        yield
+        return
+    scoped_sources = [ obj for obj in context.view_layer.objects if is_valid_source(context, obj) ]
+    try:
+        yield
+    finally:
+        scoped_sources = None
+
 def iter_all_valid_sources(context:Context) -> Iterable[BObject]:
+    if scoped_sources is not None:
+        yield from scoped_sources
+        return
     yield from (
         obj
         for obj in context.view_layer.objects
@@ -882,7 +903,7 @@ def raycast_point_capped_valid_sources(
     (the point's current world position), the same screen point is reprojected onto the nearest
     source surface at that reference's view depth instead of accepting the large jump.
     cap <= 0 accepts any hit (no cap). Returns None when nothing was hit at all. '''
-    hit = raycast_valid_sources(context, point_screen, respect_clip_planes=respect_clip_planes)
+    hit = raycast_valid_sources(context, point_screen, respect_clip_planes=respect_clip_planes, sources=sources)
     hit_co = (Vector(hit['co_world']) if world else Vector(hit['co_local'])) if hit else None
     if hit and (cap <= 0 or (Vector(hit['co_world']) - co_world_ref).length <= cap):
         return hit_co

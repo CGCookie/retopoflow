@@ -49,7 +49,7 @@ from ..common.drawing import (
     CC_2D_LINE_STRIP,
 )
 from ..common.operator import RFOperator, RFKeyMaps
-from ..common.raycast import raycast_valid_sources, raycast_point_valid_sources, mouse_from_event
+from ..common.raycast import raycast_valid_sources, raycast_point_valid_sources, mouse_from_event, listed_sources
 
 from ...addon_common.common import bmesh_ops as bmops
 from ...addon_common.common.colors import Color4
@@ -111,7 +111,8 @@ class Zipper_Logic:
 
         if event.type == 'LEFTMOUSE':
             if event.value == 'PRESS':
-                self.commit(context, event)
+                with listed_sources(context):
+                    self.commit(context, event)
                 self.lmb_down = True
                 self.mode = 'UNKNOWN'
                 return True
@@ -138,7 +139,8 @@ class Zipper_Logic:
             self._update_paths()
 
             if self.lmb_down:
-                self.commit(context, event)
+                with listed_sources(context):
+                    self.commit(context, event)
                 return True
 
         self.first = False

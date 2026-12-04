@@ -22,6 +22,7 @@ Created by Jonathan Denning, Jonathan Lampel
 import bpy
 
 from ..common.operator import RFOperator_Invoke
+from ..common.raycast import listed_sources
 from ..common.segments import MIN_COUNT, detect_adjustable_strip, min_segment_count, same_chain_shape
 from ...addon_common.common import bmesh_ops as bmops
 
@@ -140,7 +141,8 @@ class RFOperator_AdjustSegmentCount(RFOperator_Invoke):
         if self.count == recipe.current_count:
             # Already at this count so don't reshape.
             return {'FINISHED'} # Not cancelled because it's still a valid result
-        new_faces = provider.rebuild(context, bm, recipe, self.count)
+        with listed_sources(context):
+            new_faces = provider.rebuild(context, bm, recipe, self.count)
         if not new_faces:
             return {'CANCELLED'}
         bmops.deselect_all(bm)

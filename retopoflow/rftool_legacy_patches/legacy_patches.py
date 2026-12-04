@@ -50,6 +50,7 @@ from ...addon_common.common.resetter import Resetter
 from ..common.bpy_helper import BL_OPTIONS, internal_bl_idname
 from ..common.bmesh import get_bmesh_emesh
 from ..common.icons import get_path_to_blender_icon
+from ..common.raycast import listed_sources
 from ..common.interface import draw_tool_settings, draw_tool_panels
 from ..common.operator import (
     execute_operator,
@@ -315,7 +316,8 @@ class RFOperator_LegacyPatches_Fill(LegacyPatches_Properties, RFOperator_Execute
         # rebuild for the selection as it is now, with the settings the fill will use: outside the tool no overlay
         # keeps a preview alive, and inside it a preview left from the last selection must not decide the key's fate
         try:
-            LegacyPatches_Logic._recompute(context, settings)
+            with listed_sources(context):
+                LegacyPatches_Logic._recompute(context, settings)
         except ReferenceError:
             LegacyPatches_Logic._clear_products()
         if not LegacyPatches_Logic.previz:

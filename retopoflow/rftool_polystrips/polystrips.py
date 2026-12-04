@@ -31,7 +31,7 @@ from ..rfoperators.curve_edit import create_curve_edit_operator, create_curve_to
 
 from ..rftool_base import RFTool_Base
 from ..common.icons import get_path_to_blender_icon
-from ..common.raycast import raycast_point_valid_sources
+from ..common.raycast import raycast_point_valid_sources, listed_sources
 from ..common.bmesh import bme_length
 from ..common.operator import (
     execute_operator,
@@ -258,7 +258,8 @@ class RFOperator_PolyStrips_Insert(
             logic.interpolate_rungs = self.interpolate_rungs
             logic.split_angle = self.split_angle
             logic.mirror_correct = self.mirror_correct
-            logic.create(context)
+            with listed_sources(context):
+                logic.create(context)
             if logic.count_warning:
                 self.rf_report({'WARNING'}, logic.count_warning)
             self.count = logic.count

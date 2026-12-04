@@ -103,6 +103,7 @@ from ..common.raycast import (
     direction_from_point,
     raycast_valid_sources,
     raycast_ray_valid_sources,
+    listed_sources,
     ray_from_mouse,
     size2D_to_size,
 )
@@ -1250,7 +1251,8 @@ class RFOperator_Patches_Drag_Template(RFOperator):
         RFCore = RFGlobals.RFCore_None
         if not RFCore or not RFCore.is_current_area(context): return
 
-        ptnos = self.compute_points(context)
+        with listed_sources(context):
+            ptnos = self.compute_points(context)
         # project to screen
         pts = [ location_3d_to_region_2d(context.region, context.region_data, pt) if pt else None for (pt,_no) in ptnos ]
 
@@ -1324,7 +1326,8 @@ class RFOperator_Patches_Drag_Template(RFOperator):
             print('DONE!')
 
             if self.mouse_hit is not None:
-                ptnos = self.compute_points(context)
+                with listed_sources(context):
+                    ptnos = self.compute_points(context)
                 bm, em = get_bmesh_emesh(context, ensure_lookup_tables=True)
                 bmvs : list[BMVert | None] = [
                     bm.verts.new(pt.xyz) if pt else None for (pt, _no) in ptnos

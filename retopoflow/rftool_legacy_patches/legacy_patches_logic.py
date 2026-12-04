@@ -56,7 +56,7 @@ from ..common.operator import RFOperator, rf_is_running
 from ..common.raycast import (
     nearest_point_valid_sources, nearest_point_normal_valid_sources, raycast_ray_valid_sources,
     iter_all_valid_sources, mouse_from_event, is_point_occluded, raycast_point_valid_sources,
-    region_2d_to_location_3d_stable,
+    region_2d_to_location_3d_stable, listed_sources,
 )
 from ..common.segments import active_mirror_axes, pin_to_mirror_planes
 from ..common.accel import SourceCache
@@ -1437,7 +1437,8 @@ class LegacyPatches_Logic:
         if not L.dirty: return
         L.dirty = False
         try:
-            L._recompute(context, settings, live=True)
+            with listed_sources(context):
+                L._recompute(context, settings, live=True)
         except ReferenceError:
             # the bmesh was swapped out mid-frame; rebuild on the next one
             L._clear_products()
@@ -5304,7 +5305,8 @@ class LegacyPatches_Logic:
         L = LegacyPatches_Logic
         # rebuild against the settings being applied: on a redo they come from the redo panel
         try:
-            L._recompute(context, settings if settings is not None else L.read_settings(context))
+            with listed_sources(context):
+                L._recompute(context, settings if settings is not None else L.read_settings(context))
         except ReferenceError:
             L._clear_products()
             L.dirty = True
@@ -5617,7 +5619,8 @@ class LegacyPatches_Logic:
         made = False
         try:
             if not stroke.is_empty():
-                L._recompute(context, L.read_settings(context), live=True, stroke_offer=None)
+                with listed_sources(context):
+                    L._recompute(context, L.read_settings(context), live=True, stroke_offer=None)
                 made = bool(L.previz) and L._build(context, L.previz)
         except ReferenceError:
             made = False

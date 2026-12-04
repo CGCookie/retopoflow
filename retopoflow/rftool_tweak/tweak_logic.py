@@ -865,7 +865,7 @@ class Tweak_Logic(SourceSnapMixin):
                         perp_sign = -1
 
                 sample_2d = nb_2d + perp_2d * (perp_sign * push_pixels)
-                hit = raycast_valid_sources(context, sample_2d, respect_clip_planes=True)
+                hit = raycast_valid_sources(context, sample_2d, respect_clip_planes=True, sources=self.sources)
                 if hit is None: continue
 
                 self.moved.write(nb, Vector(hit['co_local']))
@@ -917,7 +917,7 @@ class Tweak_Logic(SourceSnapMixin):
                 for step in range(opt_steps):
                     pt2d = self.project_pt(context, new_co) or xy
                     pt = pt2d + delta * (effective_strength / opt_steps) * pressure
-                    new_co2 = raycast_valid_sources(context, pt, respect_clip_planes=True)
+                    new_co2 = raycast_valid_sources(context, pt, respect_clip_planes=True, sources=self.sources)
                     if not new_co2: break
                     new_co = new_co2['co_local']
                     if self.boundary_accel:
@@ -1014,8 +1014,8 @@ class Tweak_Logic(SourceSnapMixin):
             # onto the source surface and take the difference as the true 3D brush motion.
             delta_3d: 'Vector | None' = None
             d3: 'Vector | None' = None
-            curr_hit = raycast_valid_sources(context, mouse, respect_clip_planes=True)
-            prev_hit = raycast_valid_sources(context, nudge_prev, respect_clip_planes=True)
+            curr_hit = raycast_valid_sources(context, mouse, respect_clip_planes=True, sources=self.sources)
+            prev_hit = raycast_valid_sources(context, nudge_prev, respect_clip_planes=True, sources=self.sources)
             if curr_hit and prev_hit:
                 d3 = Vector(curr_hit['co_world']) - Vector(prev_hit['co_world'])
             elif self.brush.hit and self.brush.hit_p:

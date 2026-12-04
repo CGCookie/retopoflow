@@ -29,6 +29,7 @@ from ..rfoperators.curve_edit import create_curve_edit_operator, create_curve_to
 
 from ..rftool_base import RFTool_Base
 from ..common.icons import get_path_to_blender_icon
+from ..common.raycast import listed_sources
 from ..common.operator import (
     execute_operator,
     RFOperator, RFOperator_Execute, RFKeyMaps, BLKeyMaps,
@@ -338,7 +339,8 @@ class RFOperator_Stroke_Insert(
         logic.to_circle        = self.to_circle
 
         try:
-            logic.update(context)
+            with listed_sources(context):
+                logic.update(context)
         except Exception as e:
             # TODO: revisit how this issue (#1376) is handled.
             #       right now, the operator is simply cancelled, which could leave mesh in a weird state or remove

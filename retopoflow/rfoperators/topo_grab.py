@@ -42,7 +42,7 @@ from ..common.drawing import (
 )
 from ..common.maths import Point
 from ..common.operator import RFOperator, RFKeyMaps
-from ..common.raycast import raycast_point_valid_sources, vec_right
+from ..common.raycast import raycast_point_valid_sources, vec_right, listed_sources
 
 from ...addon_common.common import bmesh_ops as bmops
 from ...addon_common.common.maths import Frame
@@ -434,12 +434,13 @@ class RFOperator_TopoGrab(RFOperator):
         spring_c = self.spring_c
         TIMESTEP = 0.02
 
-        for bmv in self.all_bmverts:
-            co = self.M @ self.original_positions[bmv]
-            pt = location_3d_to_region_2d(context.region, context.region_data, co) + Vector(self.offset)
-            co = raycast_point_valid_sources(context, pt)
-            if not co: continue
-            bmv.co = self.Mi @ co
+        with listed_sources(context):
+            for bmv in self.all_bmverts:
+                co = self.M @ self.original_positions[bmv]
+                pt = location_3d_to_region_2d(context.region, context.region_data, co) + Vector(self.offset)
+                co = raycast_point_valid_sources(context, pt)
+                if not co: continue
+                bmv.co = self.Mi @ co
 
         print()
         best_slides = {}
