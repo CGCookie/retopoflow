@@ -103,10 +103,10 @@ from ..common.raycast import (
     direction_from_point,
     raycast_valid_sources,
     raycast_ray_valid_sources,
-    listed_sources,
     ray_from_mouse,
     size2D_to_size,
 )
+from ..common.sources import listed_sources
 
 from .patches_templates_logic import Patches_Template_Logic, Patches_Template
 

@@ -56,10 +56,10 @@ from ..common.drawing import Drawing, CC_2D_LINES, CC_2D_POINTS, CC_2D_TRIANGLES
 from ..common.raycast import (
     nearest_point_valid_sources,
     nearest_point_normal_valid_sources,
-    listed_sources,
     Raycast,
     mouse_from_event,
 )
+from ..common.sources import listed_sources
 
 from importlib import reload
 

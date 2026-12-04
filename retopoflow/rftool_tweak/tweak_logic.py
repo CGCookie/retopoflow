@@ -43,10 +43,10 @@ from ..common.bmesh_attributes import (
 )
 from ..common.maths import point_to_bvec3, direction_to_bvec3, local_to_world
 from ..common.raycast import (
-    source_xform_tuple,
     raycast_valid_sources, nearest_point_valid_sources, raycast_point_capped_valid_sources, slide_onto_mirror_planes,
-    mouse_from_event, iter_all_valid_sources, make_hidden_tester, region_2d_to_location_3d_stable, view_ray,
+    mouse_from_event, make_hidden_tester, region_2d_to_location_3d_stable, view_ray,
 )
+from ..common.sources import source_xform_tuple, iter_all_valid_sources
 
 from ..rftool_relax.relax_logic import Relax_Logic
 from ..common.snapping import SourceSnapMixin, source_snap_radius, source_snap_settings

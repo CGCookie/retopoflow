@@ -43,9 +43,10 @@ from ..common.snapping import source_snap_settings, source_snap_radius, SNAP_TO_
 from ..common.operator import RFOperator, RFOperator_Invoke, RFKeyMaps, execute_operator, Operator_Execute_Function, rf_is_running
 from ..common.orientation import cycle_axis_constraint, reset_axis_constraint
 from ..common.raycast import (
-    raycast_point_valid_sources, nearest_point_valid_sources, iter_all_valid_sources, slide_onto_mirror_planes,
-    mouse_from_event, region_2d_to_location_3d_stable, ray_from_point, source_xform_tuple,
+    raycast_point_valid_sources, nearest_point_valid_sources, slide_onto_mirror_planes,
+    mouse_from_event, region_2d_to_location_3d_stable, ray_from_point,
 )
+from ..common.sources import iter_all_valid_sources, source_xform_tuple
 from ..common.curves import (
     QuadStripChainProvider, LoopStripChainProvider,
     relax_interior_verts, interior_relax_data, cumulative_lengths, t_at_arc_frac, walk_free_run, toggle_hovered_handle,

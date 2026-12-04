@@ -41,7 +41,8 @@ from ..common.drawing import (
 )
 from ..common.maths import Point
 from ..common.operator import RFOperator_Invoke, RFKeyMaps, rf_is_running, hotkey_owns_context, hotkey_operator
-from ..common.raycast import nearest_point_valid_sources, vec_right, listed_sources
+from ..common.raycast import nearest_point_valid_sources, vec_right
+from ..common.sources import listed_sources
 from ..common.snapping import SNAP_TO_ITEMS, build_island_bvh, build_snap_sources, draw_snap_to_props
 
 from ...addon_common.common import bmesh_ops as bmops

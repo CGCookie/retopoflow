@@ -35,7 +35,7 @@ from .rfglobals import RFGlobals
 from .common.bpy_helper import BL_EVENT_TYPES, BL_ICONS
 from .common.icons import Icon
 from .common.accel import SourceCache, SourceBVHWarmup
-from .common.raycast import nonuniformly_scaled_snap_source
+from .common.sources import nonuniformly_scaled_snap_source
 from ..addon_common.common.useractions import blenderop_to_kmis, kmi_to_op_properties
 from .rftool_base import RFTool_Base
 

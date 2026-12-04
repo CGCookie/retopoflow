@@ -19,19 +19,26 @@ Created by Jonathan Denning, Jonathan Lampel
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
 '''
 
-import bpy
-
 import math
-from contextlib import contextmanager
 from typing import Callable, TypeAlias, cast
-from collections.abc import Sequence, Iterable
+from collections.abc import Sequence
 
-from bpy.types import Context, Event, Scene, Region, RegionView3D
+from bpy.types import Context, Event, Region, RegionView3D
 from bpy.types import Object as BObject
 from mathutils import Vector, Matrix
-from mathutils.bvhtree import BVHTree
 from bpy_extras.view3d_utils import location_3d_to_region_2d
 
+from .sources import (
+    has_faces_cache,
+    has_nonuniform_scale,
+    iter_all_valid_sources,
+    note_snapped_source,
+    source_bvh_built,
+    source_world_bvh,
+    source_world_bvh_cache,
+    source_xform_tuple,
+    sources_nearest_first,
+)
 from .maths import (
     point_to_bvec3, vector_to_bvec3, point_to_bvec4, vector_to_bvec4, direction_to_bvec3,
     xform_point, xform_vector, xform_direction, xform_normal,
@@ -301,41 +308,8 @@ def is_point_hidden(context : Context, co_edit : Vector, *,
     offset : float = context.space_data.overlay.retopology_offset if use_offset else 0.0
     return is_point_occluded(context, co_world.xyz, offset=offset, sources=sources, use_xray=use_xray)
 
-# Testing whether a CURVE/SURFACE/META/FONT object has faces requires tessellation,
-# so we don't want to do this every single raycast.
-has_faces_cache : dict[str, bool] = {}
-
-def clear_has_faces_cache():
-    has_faces_cache.clear()
-
-def has_faces(context, obj):
-    if obj.type == 'MESH' and bool(obj.data.polygons):
-        return True
-    elif obj.type in ['CURVE', 'SURFACE', 'META', 'FONT']:
-        cached = has_faces_cache.get(obj.name)
-        if cached is not None:
-            return cached
-        depsgraph = context.evaluated_depsgraph_get()
-        eval_obj = obj.evaluated_get(depsgraph)
-        eval_mesh = eval_obj.to_mesh()
-        if not eval_mesh:
-            # Conversion to mesh can fail (e.g. invalid geometry, a curve object with an unlinked GN modifier, etc.)
-            result = False
-        else:
-            result = bool(eval_mesh.polygons)
-            eval_obj.to_mesh_clear()
-        has_faces_cache[obj.name] = result
-        return result
-    else:
-        return False
-
-
 GeometryQueryResult : TypeAlias = tuple[bool, Vector, Vector, int]
 GEOMETRY_QUERY_MISS : GeometryQueryResult = (False, Vector(), Vector(), -1) # (hit, location, normal, face index)
-
-# Names of sources whose BVH Blender has built (as far as we know) so warmups can skip them.
-# Blender keeps the BVH on the evaluated mesh, which only rebuilds when the source's geometry changes.
-source_bvh_built : set[str] = set()
 
 def source_ray_cast(obj : BObject, *args : ..., **kwargs : ...) -> GeometryQueryResult:
     ''' obj.ray_cast, treating a source with no evaluated mesh as a miss. '''
@@ -373,132 +347,6 @@ def source_closest_points_on_mesh(obj : BObject, points : list, distances : list
     source_bvh_built.add(obj.name)
     return results
 
-def has_nonuniform_scale(matrix_world : Matrix) -> bool:
-    UNIFORM_SCALE_TOLERANCE = 1e-4
-    sx, sy, sz = matrix_world.to_scale()
-    sx, sy, sz = abs(sx), abs(sy), abs(sz)
-    return max(sx, sy, sz) > min(sx, sy, sz) * (1.0 + UNIFORM_SCALE_TOLERANCE)
-
-def source_xform_tuple(obj : BObject) -> tuple:
-    '''The (obj, matrix_world, inverse, inverse 3x3, non-uniform scale) tuple the snapping calls expect.
-    Building it once per stroke keeps the scale check out of the per-vertex path.'''
-    M  = obj.matrix_world
-    Mi = M.inverted_safe()
-    return (obj, M, Mi, Mi.to_3x3(), has_nonuniform_scale(M))
-
-# name -> (matrix_world, triangle count, tree). Only non-uniformly scaled sources are ever cached here.
-source_world_bvh_cache : dict[str, tuple[Matrix, int, BVHTree]] = {}
-
-def clear_source_world_bvh_cache():
-    source_world_bvh_cache.clear()
-
-# name -> (matrix_world, world-space AABB as (min x, min y, min z, max x, max y, max z))
-source_world_bounds_cache : dict[str, tuple[Matrix, tuple[float, float, float, float, float, float]]] = {}
-
-def clear_source_bounds_caches():
-    ''' Forget source bounds and which BVHs are built. Sources may have changed while RF was not running. '''
-    source_world_bounds_cache.clear()
-    source_bvh_built.clear()
-
-def invalidate_source_caches(obj_name : str):
-    ''' Drop what this module cached about one object after its geometry changed. '''
-    has_faces_cache.pop(obj_name, None)
-    source_world_bvh_cache.pop(obj_name, None)
-    source_world_bounds_cache.pop(obj_name, None)
-    source_bvh_built.discard(obj_name)
-
-def source_world_bounds(obj : BObject, M : Matrix) -> tuple[float, float, float, float, float, float]:
-    ''' World-space AABB around obj's bounding box, which encloses its evaluated geometry.
-    Reading it never builds the BVH, so it can rule a source out before any query touches it. '''
-    cached = source_world_bounds_cache.get(obj.name)
-    if cached and cached[0] == M: return cached[1]
-    corners = [M @ Vector(c) for c in obj.bound_box]
-    bounds = (
-        min(c.x for c in corners), min(c.y for c in corners), min(c.z for c in corners),
-        max(c.x for c in corners), max(c.y for c in corners), max(c.z for c in corners),
-    )
-    source_world_bounds_cache[obj.name] = (M.copy(), bounds)
-    return bounds
-
-def bounds_distance(bounds : tuple[float, float, float, float, float, float], point : Vector | Sequence[float]) -> float:
-    ''' Distance from point to the AABB, 0 inside. Nothing inside the box can be closer than this. '''
-    x, y, z = point[0], point[1], point[2]
-    x0, y0, z0, x1, y1, z1 = bounds
-    dx = x0 - x if x < x0 else (x - x1 if x > x1 else 0.0)
-    dy = y0 - y if y < y0 else (y - y1 if y > y1 else 0.0)
-    dz = z0 - z if z < z0 else (z - z1 if z > z1 else 0.0)
-    return math.sqrt(dx*dx + dy*dy + dz*dz)
-
-def ray_bounds_distance(bounds : tuple[float, float, float, float, float, float], origin : Vector | Sequence[float], direction : Vector | Sequence[float]) -> float | None:
-    ''' Distance along the ray to where it enters the AABB (0 if it starts inside), or None if it misses. '''
-    t_near, t_far = 0.0, math.inf
-    for axis in range(3):
-        o, d = origin[axis], direction[axis]
-        lo, hi = bounds[axis], bounds[axis + 3]
-        if abs(d) < 1e-12:
-            if o < lo or o > hi: return None
-            continue
-        t0, t1 = (lo - o) / d, (hi - o) / d
-        if t0 > t1: t0, t1 = t1, t0
-        t_near, t_far = max(t_near, t0), min(t_far, t1)
-        if t_near > t_far: return None
-    return t_near
-
-# Which source the user is currently working on
-_snapped_source : tuple[str, bool] = ('', False)   # (name, carries unapplied non-uniform scale)
-
-def note_snapped_source(obj : BObject):
-    global _snapped_source
-    _snapped_source = (obj.name, has_nonuniform_scale(obj.matrix_world))
-
-def nonuniformly_scaled_snap_source() -> 'str | None':
-    '''Name of the source last snapped to when it carries unapplied non-uniform scale.'''
-    name, scaled = _snapped_source
-    return name if scaled else None
-
-def sources_nearest_first(sources : Iterable, point_world : Vector | Sequence[float]) -> 'list[tuple[float, BObject | tuple]]':
-    ''' (bounds distance, source) pairs for `sources` (objects, or tuples whose first two items are the object and its
-    matrix_world), sorted by distance from point_world to each source's bounding box, the last snapped source first when tied. '''
-    # Nothing on a source can be closer than its bounds distance, so a nearest search can stop at the first one past its best hit.
-    # That keeps far sources from ever being queried, thus skipping the need to build their BVH.
-    name = _snapped_source[0]
-    ordered = []
-    for src in sources:
-        obj, M = (src[0], src[1]) if isinstance(src, tuple) else (src, src.matrix_world)
-        ordered.append((bounds_distance(source_world_bounds(obj, M), point_world), obj.name != name, len(ordered), src))
-    ordered.sort()
-    return [(dist, src) for (dist, _, _, src) in ordered]
-
-def source_world_bvh(context:Context, obj:BObject, M:Matrix) -> 'BVHTree | None':
-    '''BVH over obj's evaluated mesh baked into world space, cached until its matrix or mesh changes.'''
-    cached = source_world_bvh_cache.get(obj.name)
-    try:
-        eval_obj = obj.evaluated_get(context.evaluated_depsgraph_get())
-        # Cache hit check has to be cheap: Relax and Tweak call this once per vert per pass.
-        # The evaluated mesh's counts are free to read, whereas to_mesh() copies the whole mesh.
-        data = eval_obj.data
-        if cached and cached[0] == M and isinstance(data, bpy.types.Mesh):
-            if (len(data.vertices), len(data.polygons)) == cached[1]:
-                return cached[2]
-        mesh = eval_obj.to_mesh()
-        if not mesh or not mesh.polygons:
-            eval_obj.to_mesh_clear()
-            return None
-        sig = (len(mesh.vertices), len(mesh.polygons))
-        if cached and cached[0] == M and cached[1] == sig:
-            eval_obj.to_mesh_clear()
-            return cached[2]
-        mesh.calc_loop_triangles()
-        verts = [M @ v.co for v in mesh.vertices]
-        tris  = [tuple(t.vertices) for t in mesh.loop_triangles]
-        eval_obj.to_mesh_clear()
-    except RuntimeError:
-        has_faces_cache.pop(obj.name, None)  # stale: re-test faces on the next pass
-        return None
-    tree = BVHTree.FromPolygons(verts, tris, all_triangles=True)  # pyright: ignore [reportArgumentType]
-    source_world_bvh_cache[obj.name] = (M.copy(), sig, tree)
-    return tree
-
 def source_nearest_point_normal(context:Context, obj:BObject, M:Matrix, Mi:Matrix, point_world:Vector, *, nonuniform:'bool | None'=None, need_normal:bool=True, max_distance:'float | None'=None) -> 'tuple[Vector, Vector | None] | None':
     ''' World-space closest point on obj and its world normal. `max_distance` (world) lets the BVH skip anything farther away.
     A point beyond it may still come back, so callers should have their own distance check. '''
@@ -527,52 +375,6 @@ def source_nearest_point_normal(context:Context, obj:BObject, M:Matrix, Mi:Matri
     co_world = (M @ Vector((co[0], co[1], co[2], 1.0))).xyz
     if not need_normal: return (co_world, None)
     return (co_world, xform_normal(Mi.transposed(), normal))
-
-def is_valid_source(context:Context, obj:BObject) -> bool:
-    scene : Scene|None = context.scene
-    if not scene: return False
-    ts = scene.tool_settings
-    props = getattr(scene, 'retopoflow').snapping
-    if obj.mode != 'OBJECT': return False
-    if not obj.visible_get(): return False
-    if not has_faces(context, obj): return False
-    if props.snap_object:
-        return obj == props.snap_object
-    else:
-        if props.snap_collection and obj not in [x for x in props.snap_collection.objects]:
-            return False
-        if ts.use_snap_selectable and obj.hide_select:
-            return False
-        if props.snap_only_selected and not obj.select_get():
-            return False
-        return True
-
-scoped_sources : list[BObject] | None = None
-
-@contextmanager
-def listed_sources(context:Context):
-    ''' List the valid sources once for every query made inside this block.
-    Only wrap one synchronous call that does not hide, show, add or remove objects. '''
-    global scoped_sources
-    if scoped_sources is not None:
-        # already inside a block
-        yield
-        return
-    scoped_sources = [ obj for obj in context.view_layer.objects if is_valid_source(context, obj) ]
-    try:
-        yield
-    finally:
-        scoped_sources = None
-
-def iter_all_valid_sources(context:Context) -> Iterable[BObject]:
-    if scoped_sources is not None:
-        yield from scoped_sources
-        return
-    yield from (
-        obj
-        for obj in context.view_layer.objects
-        if is_valid_source(context, obj)
-    )
 
 CLIP_MAX_SKIPS = 16    # max out-of-clip-region hits to punch through before giving up
 CLIP_SKIP_NUDGE = 1e-4 # world-space distance to advance the ray origin past a rejected hit

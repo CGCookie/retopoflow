@@ -54,7 +54,8 @@ from ..common.interface import draw_tool_settings, draw_tool_panels
 from ..common.bpy_helper import BL_SPACE_TYPES, BL_REGION_TYPES, BL_OPTIONS
 
 from ..preferences import RF_Prefs
-from ..common.raycast import mouse_from_event, listed_sources
+from ..common.raycast import mouse_from_event
+from ..common.sources import listed_sources
 
 from .polypen_logic import PP_Logic
 

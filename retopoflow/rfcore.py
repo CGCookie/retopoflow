@@ -44,7 +44,7 @@ from ..config.keymaps import (
 from .common.bmesh import get_object_bmesh, get_bmesh_emesh, clear_object_bmesh, free_object_bmeshes
 from .common.bpy_helper import bpy_ops_retopoflow, RFCORE_OPERATOR_BL_IDNAME, BL_SPACE_TYPES
 from .common.operator import RFOperator_Base, RFOperator, RFOperator_Execute, RFRegisterClass, RFAssetShelf
-from .common.raycast import iter_all_valid_sources, invalidate_source_caches
+from .common.sources import iter_all_valid_sources, invalidate_source_caches
 from .common.accel import SourceCache, SourceBVHWarmup, clear_target_verts_kd
 from .common.interface import show_message
 from .common import icons as icons_module

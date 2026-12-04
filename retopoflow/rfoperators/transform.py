@@ -45,10 +45,9 @@ from ..common.raycast import (
     nearest_point_valid_sources,
     nearest_normal_valid_sources,
     slide_onto_mirror_planes,
-    source_xform_tuple,
-    iter_all_valid_sources,
     MatrixInfo,
 )
+from ..common.sources import source_xform_tuple, iter_all_valid_sources
 from ..common.maths import (
     proportional_edit,
     xform_direction,

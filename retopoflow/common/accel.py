@@ -37,10 +37,12 @@ from ...addon_common.common.maths import clamp_int
 from .iter_utils import AttrIter, CastIter
 from .bmesh import edges_to_triangles, is_bmedge_boundary, bme_cos, get_bmesh_emesh
 from .bmesh_attributes import is_bmedge_edgemark, BMMarking
-from .maths import point_to_bvec3
+from .maths import point_to_bvec3, bounds_distance, ray_bounds_distance
 from .raycast import (
-    iter_all_valid_sources, ray_from_point, source_closest_point_on_mesh, source_bvh_built,
-    source_world_bounds, bounds_distance, ray_bounds_distance,
+    ray_from_point, source_closest_point_on_mesh,
+)
+from .sources import (
+    iter_all_valid_sources, source_bvh_built, source_world_bounds,
     clear_has_faces_cache, clear_source_world_bvh_cache, clear_source_bounds_caches,
 )
 from ..rfglobals import RFGlobals

@@ -31,7 +31,8 @@ from ..rfoperators.curve_edit import create_curve_edit_operator, create_curve_to
 
 from ..rftool_base import RFTool_Base
 from ..common.icons import get_path_to_blender_icon
-from ..common.raycast import raycast_point_valid_sources, listed_sources
+from ..common.raycast import raycast_point_valid_sources
+from ..common.sources import listed_sources
 from ..common.bmesh import bme_length
 from ..common.operator import (
     execute_operator,

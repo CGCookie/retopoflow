@@ -29,7 +29,7 @@ from ..rfoperators.curve_edit import create_curve_edit_operator, create_curve_to
 
 from ..rftool_base import RFTool_Base
 from ..common.icons import get_path_to_blender_icon
-from ..common.raycast import listed_sources
+from ..common.sources import listed_sources
 from ..common.operator import (
     execute_operator,
     RFOperator, RFOperator_Execute, RFKeyMaps, BLKeyMaps,

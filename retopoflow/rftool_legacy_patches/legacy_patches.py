@@ -50,7 +50,7 @@ from ...addon_common.common.resetter import Resetter
 from ..common.bpy_helper import BL_OPTIONS, internal_bl_idname
 from ..common.bmesh import get_bmesh_emesh
 from ..common.icons import get_path_to_blender_icon
-from ..common.raycast import listed_sources
+from ..common.sources import listed_sources
 from ..common.interface import draw_tool_settings, draw_tool_panels
 from ..common.operator import (
     execute_operator,

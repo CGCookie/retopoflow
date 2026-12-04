@@ -46,12 +46,11 @@ from ..common.raycast import (
     raycast_valid_sources,
     raycast_point_valid_sources,
     raycast_ray_valid_sources,
-    iter_all_valid_sources,
-    listed_sources,
     mouse_from_event,
     ray_from_point,
     region_2d_to_location_3d_stable,
 )
+from ..common.sources import iter_all_valid_sources, listed_sources
 from ...addon_common.common import bmesh_ops as bmops
 from ...addon_common.common.blender import event_modifier_check
 from ...addon_common.common.blender_cursors import Cursors

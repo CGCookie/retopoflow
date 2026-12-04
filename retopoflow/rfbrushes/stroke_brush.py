@@ -37,7 +37,8 @@ from ..common.bmesh import (
 from ..common.bmesh_maths import is_bmvert_hidden
 from ..common.drawing import Drawing
 from ..preferences import RF_Prefs
-from ..common.raycast import raycast_valid_sources, size2D_to_size, mouse_from_event, iter_all_valid_sources
+from ..common.raycast import raycast_valid_sources, size2D_to_size, mouse_from_event
+from ..common.sources import iter_all_valid_sources
 from ..common.object import mirror_matrices, mirror_settings
 from ..common.maths import bvec_point_to_bvec4
 from ..common.operator import RFOperator, RFKeyMaps, execute_operator

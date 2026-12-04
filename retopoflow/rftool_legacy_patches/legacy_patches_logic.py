@@ -55,9 +55,10 @@ from ..common.maths import view_forward_direction
 from ..common.operator import RFOperator, rf_is_running
 from ..common.raycast import (
     nearest_point_valid_sources, nearest_point_normal_valid_sources, raycast_ray_valid_sources,
-    iter_all_valid_sources, mouse_from_event, is_point_occluded, raycast_point_valid_sources,
-    region_2d_to_location_3d_stable, listed_sources,
+    mouse_from_event, is_point_occluded, raycast_point_valid_sources,
+    region_2d_to_location_3d_stable,
 )
+from ..common.sources import iter_all_valid_sources, listed_sources
 from ..common.segments import active_mirror_axes, pin_to_mirror_planes
 from ..common.accel import SourceCache
 from ..common.snapping import source_snap_radius, source_snap_settings

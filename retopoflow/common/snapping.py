@@ -27,7 +27,8 @@ from bpy_extras.view3d_utils import location_3d_to_region_2d
 
 from .bmesh import get_bmv_avg_edge_len, get_bmv_next_loop_vert, is_bmvert_corner
 from .maths import local_to_world, point_to_bvec3
-from .raycast import raycast_valid_sources, raycast_ray_valid_sources, nearest_point_valid_sources, source_xform_tuple
+from .raycast import raycast_valid_sources, raycast_ray_valid_sources, nearest_point_valid_sources
+from .sources import source_xform_tuple
 
 
 FEATURE_RUN_MARGIN_FACTOR = 2.0 # How far beyond the brush in avg edge lengths to classify feature edges

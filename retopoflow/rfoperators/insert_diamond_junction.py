@@ -26,7 +26,8 @@ from mathutils import Vector
 from mathutils.geometry import intersect_line_line
 
 from ..common.operator import RFRegisterClass, hotkey_owns_context, hotkey_operator
-from ..common.raycast import iter_all_valid_sources, nearest_point_valid_sources, source_xform_tuple
+from ..common.raycast import nearest_point_valid_sources
+from ..common.sources import iter_all_valid_sources, source_xform_tuple
 from ..rfglobals import RFGlobals
 
 

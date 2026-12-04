@@ -42,7 +42,8 @@ from ..rftool_statusbar import SharedStatusbarKeymap
 from ..common.bmesh import get_bmesh_emesh
 from ..common.curves import ChainProvider, ChainSpec, derive_centerline_knots
 from ..common.drawing import Drawing
-from ..common.raycast import is_point_hidden, is_xray_enabled, iter_all_valid_sources, mouse_from_event
+from ..common.raycast import is_point_hidden, is_xray_enabled, mouse_from_event
+from ..common.sources import iter_all_valid_sources
 from ...addon_common.common.bezier import CubicBezier, CubicBezierSpline
 from ...addon_common.common.blender_cursors import Cursors
 

@@ -734,3 +734,27 @@ def diffusion_iters_for_radius(smoothing_radius, mean_step, cap=400):
     ''' Diffusion iteration count approximating a geodesic Gaussian blur of `smoothing_radius`
     on a graph whose mean adjacent-element distance is `mean_step`. '''
     return int(np.clip(round((smoothing_radius / max(mean_step, 1e-12)) ** 2), 1, cap))
+
+def bounds_distance(bounds : tuple[float, float, float, float, float, float], point : Vector | Sequence[float]) -> float:
+    ''' Distance from point to the AABB, or 0 when the point is inside. '''
+    x, y, z = point[0], point[1], point[2]
+    x0, y0, z0, x1, y1, z1 = bounds
+    dx = x0 - x if x < x0 else (x - x1 if x > x1 else 0.0)
+    dy = y0 - y if y < y0 else (y - y1 if y > y1 else 0.0)
+    dz = z0 - z if z < z0 else (z - z1 if z > z1 else 0.0)
+    return math.sqrt(dx*dx + dy*dy + dz*dz)
+
+def ray_bounds_distance(bounds : tuple[float, float, float, float, float, float], origin : Vector | Sequence[float], direction : Vector | Sequence[float]) -> float | None:
+    ''' Distance along a ray to where it enters the AABB (0 if it starts inside), or None if it misses. '''
+    t_near, t_far = 0.0, math.inf
+    for axis in range(3):
+        o, d = origin[axis], direction[axis]
+        lo, hi = bounds[axis], bounds[axis + 3]
+        if abs(d) < 1e-12:
+            if o < lo or o > hi: return None
+            continue
+        t0, t1 = (lo - o) / d, (hi - o) / d
+        if t0 > t1: t0, t1 = t1, t0
+        t_near, t_far = max(t_near, t0), min(t_far, t1)
+        if t_near > t_far: return None
+    return t_near

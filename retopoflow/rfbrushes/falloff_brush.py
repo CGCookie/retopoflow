@@ -38,8 +38,9 @@ from ..common.drawing import Drawing
 from ..common.operator import RFOperator, execute_operator, RFKeyMaps
 from ..common.raycast import (
     raycast_valid_sources, size2D_to_size, mouse_from_event, ray_from_point,
-    region_2d_to_location_3d_stable, iter_all_valid_sources, source_xform_tuple, is_point_occluded,
+    region_2d_to_location_3d_stable, is_point_occluded,
 )
+from ..common.sources import iter_all_valid_sources, source_xform_tuple
 from ...addon_common.common.maths import Color, clamp
 from ...addon_common.common import gpustate
 from ...addon_common.common.maths import Direction, Vec, Point, Point2D, Vec2D

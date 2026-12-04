@@ -49,7 +49,8 @@ from ..common.drawing import (
     CC_2D_LINE_STRIP,
 )
 from ..common.operator import RFOperator, RFKeyMaps
-from ..common.raycast import raycast_valid_sources, raycast_point_valid_sources, mouse_from_event, listed_sources
+from ..common.raycast import raycast_valid_sources, raycast_point_valid_sources, mouse_from_event
+from ..common.sources import listed_sources
 
 from ...addon_common.common import bmesh_ops as bmops
 from ...addon_common.common.colors import Color4

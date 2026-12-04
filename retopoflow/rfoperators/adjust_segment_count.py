@@ -22,7 +22,7 @@ Created by Jonathan Denning, Jonathan Lampel
 import bpy
 
 from ..common.operator import RFOperator_Invoke
-from ..common.raycast import listed_sources
+from ..common.sources import listed_sources
 from ..common.segments import MIN_COUNT, detect_adjustable_strip, min_segment_count, same_chain_shape
 from ...addon_common.common import bmesh_ops as bmops
 

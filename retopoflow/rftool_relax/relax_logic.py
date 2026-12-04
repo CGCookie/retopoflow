@@ -57,22 +57,18 @@ from ..common.bmesh_attributes import (
 from ..common.maths import (
     view_forward_direction, view_right_direction, view_up_direction,
     xform_direction, local_to_world,
-    point_to_bvec3,
+    point_to_bvec3, bounds_distance,
 )
 from ..common.raycast import (
     slide_onto_mirror_planes,
-    source_xform_tuple,
     nearest_point_valid_sources,
-    iter_all_valid_sources,
     make_hidden_tester,
     view_ray,
     source_ray_cast,
     source_closest_point_on_mesh,
     source_closest_points_on_mesh,
-    source_world_bvh,
-    source_world_bounds,
-    bounds_distance,
 )
+from ..common.sources import source_xform_tuple, iter_all_valid_sources, source_world_bvh, source_world_bounds
 from ..common.drawing import (
     Drawing,
     CC_2D_LINES,

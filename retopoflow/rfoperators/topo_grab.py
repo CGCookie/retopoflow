@@ -42,7 +42,8 @@ from ..common.drawing import (
 )
 from ..common.maths import Point
 from ..common.operator import RFOperator, RFKeyMaps
-from ..common.raycast import raycast_point_valid_sources, vec_right, listed_sources
+from ..common.raycast import raycast_point_valid_sources, vec_right
+from ..common.sources import listed_sources
 
 from ...addon_common.common import bmesh_ops as bmops
 from ...addon_common.common.maths import Frame
