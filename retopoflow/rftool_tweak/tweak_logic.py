@@ -48,7 +48,6 @@ from ..common.raycast import (
     mouse_from_event, iter_all_valid_sources, make_hidden_tester, region_2d_to_location_3d_stable, view_ray,
 )
 
-from ...addon_common.common.maths import sign_threshold
 from ..rftool_relax.relax_logic import Relax_Logic
 from ..common.snapping import SourceSnapMixin, source_snap_radius, source_snap_settings
 
@@ -59,7 +58,7 @@ class Tweak_Logic(SourceSnapMixin):
     matrix_world_inv : Matrix
     mirror : set[str]
     mirror_clip : bool
-    mirror_threshold : Vector
+    mirror_threshold : float
     mirror_to : Matrix
     mirror_from : Matrix
     mirror_M : Matrix
@@ -742,9 +741,9 @@ class Tweak_Logic(SourceSnapMixin):
         co = self.mirror_to @ new_co
         t = self.mirror_threshold
         zero = {
-            'x': ('x' in self.mirror and (sign_threshold(co.x, t.x) != sign_threshold(co_orig.x, t.x) or sign_threshold(co_orig.x, t.x) == 0)),
-            'y': ('y' in self.mirror and (sign_threshold(co.y, t.y) != sign_threshold(co_orig.y, t.y) or sign_threshold(co_orig.y, t.y) == 0)),
-            'z': ('z' in self.mirror and (sign_threshold(co.z, t.z) != sign_threshold(co_orig.z, t.z) or sign_threshold(co_orig.z, t.z) == 0)),
+            'x': ('x' in self.mirror and (abs(co_orig.x) <= t or co.x * co_orig.x < 0)),
+            'y': ('y' in self.mirror and (abs(co_orig.y) <= t or co.y * co_orig.y < 0)),
+            'z': ('z' in self.mirror and (abs(co_orig.z) <= t or co.z * co_orig.z < 0)),
         }
         if not any(zero.values()):
             return new_co
@@ -990,9 +989,9 @@ class Tweak_Logic(SourceSnapMixin):
                 co_orig_m = self.mirror_to @ co_orig
                 t = self.mirror_threshold
                 zero = {
-                    'x': ('x' in self.mirror and (sign_threshold(co.x, t.x) != sign_threshold(co_orig_m.x, t.x) or sign_threshold(co_orig_m.x, t.x) == 0)),
-                    'y': ('y' in self.mirror and (sign_threshold(co.y, t.y) != sign_threshold(co_orig_m.y, t.y) or sign_threshold(co_orig_m.y, t.y) == 0)),
-                    'z': ('z' in self.mirror and (sign_threshold(co.z, t.z) != sign_threshold(co_orig_m.z, t.z) or sign_threshold(co_orig_m.z, t.z) == 0)),
+                    'x': ('x' in self.mirror and (abs(co_orig_m.x) <= t or co.x * co_orig_m.x < 0)),
+                    'y': ('y' in self.mirror and (abs(co_orig_m.y) <= t or co.y * co_orig_m.y < 0)),
+                    'z': ('z' in self.mirror and (abs(co_orig_m.z) <= t or co.z * co_orig_m.z < 0)),
                 }
                 # iteratively zero out the component
                 for _ in range(1000):

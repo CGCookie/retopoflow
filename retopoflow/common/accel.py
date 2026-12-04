@@ -452,7 +452,7 @@ class EdgeMarkAccel:
         cls,
         bm               : BMesh,
         mirror           : set[str],
-        mirror_threshold : Vector,
+        mirror_threshold : float,
         mirror_clip      : bool,
         mirror_to        : Matrix,
         *,

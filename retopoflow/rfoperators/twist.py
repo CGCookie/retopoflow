@@ -32,7 +32,7 @@ from ..common.bmesh import (
     get_falloff_verts,
     get_vert_connected,
 )
-from ..common.object import has_mirror_x, has_mirror_y, has_mirror_z, mirror_matrices
+from ..common.object import has_mirror_x, has_mirror_y, has_mirror_z, mirror_matrices, mirror_threshold
 from ..common.bmesh_maths import (
     bary_reconstruct,
     fit_plane_of_verts,
@@ -378,12 +378,12 @@ def twist_detect_symmetry(context, sel_verts):
     to_mirror, from_mirror = mirror_matrices(context)
     sym_verts = set()
     if mx or my or mz:
-        threshold = 1e-4
+        threshold = mirror_threshold(context)
         for v in sel_verts:
             co = to_mirror @ v.co
-            if mx and abs(co.x) < threshold: sym_verts.add(v)
-            if my and abs(co.y) < threshold: sym_verts.add(v)
-            if mz and abs(co.z) < threshold: sym_verts.add(v)
+            if mx and abs(co.x) <= threshold: sym_verts.add(v)
+            if my and abs(co.y) <= threshold: sym_verts.add(v)
+            if mz and abs(co.z) <= threshold: sym_verts.add(v)
     return sym_verts, (mx, my, mz, to_mirror, from_mirror)
 
 

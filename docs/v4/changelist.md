@@ -11,6 +11,8 @@ This document contains details about what has changed in Retopoflow in version 4
 - Relax performance was improved a bit
 - Sources can now be cached when entering Retopoflow instead of on the first stroke
 - Source caching was sped up a bit
+- Fixed tools not respecting the mirror modifier's object input when clipping
+- Fixed drawing PolyStrips along the mirror line of symmetry
 - Fixed issue with the Tweak Brush in large scenes with a close near clip plane
 - Fixed issue with snapping when an object is close behind in perspective view
 - Fixed issue with a couple non-preference settings showing up in the preferences

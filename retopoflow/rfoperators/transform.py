@@ -74,7 +74,6 @@ def sync_projection_from_blender(context):
             snapping.projection = 'SCREEN_SPACE'
         elif 'FACE_NEAREST' in elements_individual:
             snapping.projection = 'WORLD_SPACE'
-from ...addon_common.common.maths import sign_threshold
 from ..common.drawing import Drawing, CC_2D_POINTS
 
 from ..rfoverlays.proportional_edit_overlay import ProportionalEditOverlay
@@ -614,9 +613,9 @@ class RFOperator_Translate(SourceSnapMixin, RFOperator):
                 co_orig = self.mirror_to @ co_orig
                 t = self.mirror_threshold
                 zero = {
-                    'x': ('x' in self.mirror and (sign_threshold(co.x, t.x) != sign_threshold(co_orig.x, t.x) or sign_threshold(co_orig.x, t.x) == 0)),
-                    'y': ('y' in self.mirror and (sign_threshold(co.y, t.y) != sign_threshold(co_orig.y, t.y) or sign_threshold(co_orig.y, t.y) == 0)),
-                    'z': ('z' in self.mirror and (sign_threshold(co.z, t.z) != sign_threshold(co_orig.z, t.z) or sign_threshold(co_orig.z, t.z) == 0)),
+                    'x': ('x' in self.mirror and (abs(co_orig.x) <= t or co.x * co_orig.x < 0)),
+                    'y': ('y' in self.mirror and (abs(co_orig.y) <= t or co.y * co_orig.y < 0)),
+                    'z': ('z' in self.mirror and (abs(co_orig.z) <= t or co.z * co_orig.z < 0)),
                 }
                 # iteratively zero out the component
                 for _ in range(1000):

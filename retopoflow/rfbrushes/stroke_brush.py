@@ -38,7 +38,7 @@ from ..common.bmesh_maths import is_bmvert_hidden
 from ..common.drawing import Drawing
 from ..preferences import RF_Prefs
 from ..common.raycast import raycast_valid_sources, size2D_to_size, mouse_from_event, iter_all_valid_sources
-from ..common.object import mirror_matrices
+from ..common.object import mirror_matrices, mirror_settings
 from ..common.maths import bvec_point_to_bvec4
 from ..common.operator import RFOperator, RFKeyMaps, execute_operator
 from ..common.easing import CubicEaseOut
@@ -438,17 +438,7 @@ def create_stroke_brush(
 
             self._update(context)
 
-            self.mirror = set()
-            self.mirror_clip = False
-            self.mirror_threshold = 0
-            for mod in context.edit_object.modifiers:
-                if mod.type != 'MIRROR': continue
-                if not mod.use_clip: continue
-                if mod.use_axis[0]: self.mirror.add('x')
-                if mod.use_axis[1]: self.mirror.add('y')
-                if mod.use_axis[2]: self.mirror.add('z')
-                self.mirror_threshold = mod.merge_threshold
-                self.mirror_clip = mod.use_clip
+            self.mirror, self.mirror_threshold, self.mirror_clip = mirror_settings(context)
             self.mirror_to, self.mirror_from = mirror_matrices(context)
             self.snap_mirror = self.get_snap_mirror(context, self.hit_pl)
 

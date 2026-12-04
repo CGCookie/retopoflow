@@ -39,7 +39,7 @@ from ..common.bmesh import (
     ensure_correct_normals,
     find_selected_cycle_or_path,
 )
-from ..common.object import has_mirror_x, has_mirror_y, has_mirror_z, mirror_threshold, mirror_matrices, mirror_space_object
+from ..common.object import has_mirror_x, has_mirror_y, has_mirror_z, mirror_threshold, mirror_matrices
 from ..common.maths import (
     bvec_to_point, point_to_bvec3,
     pt_x0, pt_y0, pt_z0,
@@ -222,7 +222,7 @@ class Contours_Logic:
         self.mirror_clipped_loop = None
         self.ring_sharp_verts = set()
         self.twist_ring_count = 0
-        self.mirror_threshold = Vector((0, 0, 0))   # set per update() from the Mirror modifier
+        self.mirror_threshold = 0.0   # set per update() from the Mirror modifier
 
     def update(self, context:Context):
         self.bm, self.em = get_bmesh_emesh(context)
@@ -230,9 +230,7 @@ class Contours_Logic:
         self.matrix_world = context.edit_object.matrix_world
         self.matrix_world_inv = self.matrix_world.inverted_safe() if self.matrix_world else None
 
-        mt = mirror_threshold(context)
-        scale = mirror_space_object(context).scale
-        self.mirror_threshold = Vector((mt / scale.x, mt / scale.y, mt / scale.z)) if mt else Vector((0, 0, 0))
+        self.mirror_threshold = mirror_threshold(context) or 0.0
         self.mirror_to, self.mirror_from = mirror_matrices(context)
 
         try:
@@ -478,9 +476,9 @@ class Contours_Logic:
         mx, my, mz = has_mirror_x(context), has_mirror_y(context), has_mirror_z(context)
         sym_verts = {
             bmv for bmv, co_m in ((bmv, self.mirror_to @ bmv.co) for bmv in ordered_nbmvs)
-            if (mx and abs(co_m.x) < self.mirror_threshold.x)
-            or (my and abs(co_m.y) < self.mirror_threshold.y)
-            or (mz and abs(co_m.z) < self.mirror_threshold.z)
+            if (mx and abs(co_m.x) <= self.mirror_threshold)
+            or (my and abs(co_m.y) <= self.mirror_threshold)
+            or (mz and abs(co_m.z) <= self.mirror_threshold)
         }
 
         base = [project_to_path_fac(Vector(v.co), self.points, self.cyclic, point_path_facs) for v in ordered_nbmvs]
@@ -733,9 +731,9 @@ class Contours_Logic:
         mx, my, mz = has_mirror_x(context), has_mirror_y(context), has_mirror_z(context)
         sym_verts = {
             bmv for bmv, co_m in ((bmv, self.mirror_to @ bmv.co) for bmv in new_bmvs)
-            if (mx and abs(co_m.x) < self.mirror_threshold.x)
-            or (my and abs(co_m.y) < self.mirror_threshold.y)
-            or (mz and abs(co_m.z) < self.mirror_threshold.z)
+            if (mx and abs(co_m.x) <= self.mirror_threshold)
+            or (my and abs(co_m.y) <= self.mirror_threshold)
+            or (mz and abs(co_m.z) <= self.mirror_threshold)
         }
 
         # Use world-space bbox center for both rings so T0 and T1 use the same center type.

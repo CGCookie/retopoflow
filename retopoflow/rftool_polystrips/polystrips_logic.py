@@ -646,7 +646,9 @@ class PolyStrips_Logic:
         def new_vert(co, i):
             # snap along run vert i's normal, not nearest surface point, so a bumpy surface can't cause tilt
             snapped = self.snap_to_source(context, co, along_local=nrms[i], max_correction=fw(i))
-            return self.bm.verts.new(snapped if snapped is not None else co)
+            bmv = self.bm.verts.new(snapped if snapped is not None else co)
+            new_bmvs.add(bmv)
+            return bmv
 
         def outer_co(i):
             v = verts[i]
@@ -661,6 +663,7 @@ class PolyStrips_Logic:
             d = C - toward.co
             return C + (d.normalized() * fw(i) if d.length else Vector((0.0, 0.0, 0.0)))
 
+        new_bmvs = set()
         # a shared pivot belongs to the corner vert between the two arms it joins
         shared_verts = [new_vert(co, i) for (co, i) in run['shared_cos']]
         made = []
@@ -673,6 +676,7 @@ class PolyStrips_Logic:
             else:                  outer_v = new_vert(outer_co(val), val)
             made.append((p['inner'], outer_v))
 
+        corner_rungs = []  # (corner vert, its new diagonal vert) from 'ext' quads
         new_bmfs, built = [], 0
         def make_quad(vs):
             nonlocal built
@@ -697,7 +701,10 @@ class PolyStrips_Logic:
                 i_corner, = rest
                 C = a[0]
                 K = new_vert(a[1].co + b[1].co - C.co, i_corner)
+                corner_rungs.append((C, K))
                 make_quad((a[1], K, b[1], C))
+        rungs = made + corner_rungs
+        self.clamp_rungs_to_mirror(rungs, { bmv for rung in rungs for bmv in rung } - new_bmvs)
         orient_bmf_normals(context, new_bmfs, new_faces=True)
         shade_new_bmfaces(new_bmfs, context.edit_object.active_material_index)
 
@@ -710,6 +717,25 @@ class PolyStrips_Logic:
         if DEBUG_WELDS:
             print(f'[weld] emitted run: {len(verts)} verts, {built} quads, corners={run["corner"]}, '
                   f'start_bme={run["start_bme"].index if run["start_bme"] else None} end_bme={run["end_bme"].index if run["end_bme"] else None}')
+
+    def clamp_rungs_to_mirror(self, rungs, skip_bmvs):
+        ''' Move new rung verts onto the mirror planes if they should snap to them. rungs are pairs of BMVerts. '''
+        if not self.mirror: return
+        to_mirror3 = self.mirror_to.to_3x3()
+        for rung in rungs:
+            half_rung = (rung[0].co - rung[1].co).length / 2
+            # the preview is as wide as the brush circle or the strip, whichever is wider.
+            # 15% slack covers its line width and the resampled centerline
+            brush_reach = 1.15 * max(self.radius3D or 0, half_rung)
+            for bmv in rung:
+                if bmv in skip_bmvs: continue
+                co = self.mirror_to @ bmv.co
+                for (i, axis) in enumerate('xyz'):
+                    if axis not in self.mirror: continue
+                    # a brush circle centered half a rung from this vert reaches the plane
+                    brush_reaches_plane = abs(co[i]) / to_mirror3[i].length <= brush_reach - half_rung
+                    if brush_reaches_plane or sign_threshold(co[i], self.mirror_threshold) != self.mirror_side[i]: co[i] = 0
+                bmv.co = self.mirror_from @ co
 
     @staticmethod
     def pair_snap(pair, outward):
@@ -1262,12 +1288,12 @@ class PolyStrips_Logic:
             elif sec['end'] == 'pair':
                 snap1 = self.pair_snap(next_sec['run']['first_pair'], next_sec['run']['out_start'])
             elif sec['end'] == 'pivot':
-                # extend the stroke by half a width to reserve a square corner for the pivot
+                # extend the stroke by half a quad so the square corner quad is centered on the corner
                 i_end = max(0, len(stroke3D_local) - 5)
                 p0, p1 = stroke3D_local[i_end], stroke3D_local[-1]
                 p1_world = M @ p1
                 d01_world = Direction(p1_world - (M @ p0))
-                p2_world = p1_world + d01_world * (self.initial_width / 2)  # self.initial_width is world space
+                p2_world = p1_world + d01_world * self.initial_width  # self.initial_width is half a quad, in world space
                 p2 = self.nearest_point(context, Mi @ p2_world)
                 stroke3D_local = stroke3D_local + [p2]
 
@@ -1661,18 +1687,7 @@ class PolyStrips_Logic:
 
             ######################################################
             # handle mirror
-            m,mt = self.mirror,self.mirror_threshold
-            mx,my,mz = self.mirror_side
-            for bmvs_ in bmvs:
-                for bmv in bmvs_:
-                    if bmv in existing_bmvs: continue
-                    co = self.mirror_to @ bmv.co
-                    v = Vector((
-                        0 if 'x' in m and sign_threshold(co.x, mt) != mx else 1,
-                        0 if 'y' in m and sign_threshold(co.y, mt) != my else 1,
-                        0 if 'z' in m and sign_threshold(co.z, mt) != mz else 1,
-                    ))
-                    bmv.co = self.mirror_from @ (v * co)
+            self.clamp_rungs_to_mirror(zip(*bmvs), existing_bmvs)
 
 
             ######################################################

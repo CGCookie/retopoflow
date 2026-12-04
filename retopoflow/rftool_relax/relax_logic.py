@@ -79,7 +79,7 @@ from ..common.drawing import (
 )
 
 from ...addon_common.terminal import term_printer
-from ...addon_common.common.maths import Point, sign_threshold, clamp_int, clamp
+from ...addon_common.common.maths import Point, clamp_int, clamp
 from ...addon_common.common.colors import Color4
 
 PROFILE_RELAX = False
@@ -119,7 +119,7 @@ class Relax_Logic(FeatureRunsMixin):
     scale_avg : float
     mirror : set[str]
     mirror_clip : bool
-    mirror_threshold : Vector
+    mirror_threshold : float
     mirror_to : Matrix
     mirror_from : Matrix
 
@@ -1854,9 +1854,9 @@ class Relax_Logic(FeatureRunsMixin):
             co_orig = self.mirror_to @ co_orig
             t = self.mirror_threshold
             zero = {
-                'x': ('x' in self.mirror and (sign_threshold(co.x, t.x) != sign_threshold(co_orig.x, t.x) or sign_threshold(co_orig.x, t.x) == 0)),
-                'y': ('y' in self.mirror and (sign_threshold(co.y, t.y) != sign_threshold(co_orig.y, t.y) or sign_threshold(co_orig.y, t.y) == 0)),
-                'z': ('z' in self.mirror and (sign_threshold(co.z, t.z) != sign_threshold(co_orig.z, t.z) or sign_threshold(co_orig.z, t.z) == 0)),
+                'x': ('x' in self.mirror and (abs(co_orig.x) <= t or co.x * co_orig.x < 0)),
+                'y': ('y' in self.mirror and (abs(co_orig.y) <= t or co.y * co_orig.y < 0)),
+                'z': ('z' in self.mirror and (abs(co_orig.z) <= t or co.z * co_orig.z < 0)),
             }
             # iteratively zero out the component
             for _ in range(1000):
@@ -2417,9 +2417,8 @@ class Relax_Logic(FeatureRunsMixin):
                     on_mirror = np.zeros(len(plain_idx), dtype=bool)
                     for axis, axis_name in enumerate('xyz'):
                         if axis_name not in self.mirror: continue
-                        sign_orig = np.where(np.abs(plain_orig[:, axis]) <= t[axis], 0.0, np.sign(plain_orig[:, axis]))
-                        sign_new = np.where(np.abs(plain_new_m[:, axis]) <= t[axis], 0.0, np.sign(plain_new_m[:, axis]))
-                        on_mirror |= (sign_new != sign_orig) | (sign_orig == 0)
+                        orig_axis, new_axis = plain_orig[:, axis], plain_new_m[:, axis]
+                        on_mirror |= (np.abs(orig_axis) <= t) | (new_axis * orig_axis < 0)
                     for j in np.nonzero(on_mirror & plain_write)[0].tolist():
                         plain_new[j] = clamp_to_mirror(snap_bmvs[plain_idx[j]].co, Vector(plain_new[j]))
 

@@ -991,7 +991,7 @@ class NearestBMFace(NearestElem):
 
 
 
-def is_bmedge_boundary(bme:BMEdge, mirror:set[str], threshold:Vector, clip:bool, to_mirror:Matrix, *, include_hidden_boundary:bool=True):
+def is_bmedge_boundary(bme:BMEdge, mirror:set[str], threshold:float, clip:bool, to_mirror:Matrix, *, include_hidden_boundary:bool=True):
     ''' to_mirror maps local space to mirror space. '''
     if bme.hide:
         return False
@@ -1003,24 +1003,23 @@ def is_bmedge_boundary(bme:BMEdge, mirror:set[str], threshold:Vector, clip:bool,
         return False
 
     if clip:
-        tx, ty, tz = threshold
         co0, co1 = (to_mirror @ co for co in bme_cos(bme))
-        if 'x' in mirror and abs(co0.x) <= tx and abs(co1.x) <= tx: return False
-        if 'y' in mirror and abs(co0.y) <= ty and abs(co1.y) <= ty: return False
-        if 'z' in mirror and abs(co0.z) <= tz and abs(co1.z) <= tz: return False
+        if 'x' in mirror and abs(co0.x) <= threshold and abs(co1.x) <= threshold: return False
+        if 'y' in mirror and abs(co0.y) <= threshold and abs(co1.y) <= threshold: return False
+        if 'z' in mirror and abs(co0.z) <= threshold and abs(co1.z) <= threshold: return False
 
     return True
 
-def is_bmvert_boundary(bmv:BMVert, mirror:set[str], threshold:Vector, clip:bool, to_mirror:Matrix, *, include_hidden_boundary:bool=True):
+def is_bmvert_boundary(bmv:BMVert, mirror:set[str], threshold:float, clip:bool, to_mirror:Matrix, *, include_hidden_boundary:bool=True):
     ''' to_mirror maps local space to mirror space. '''
     if bmv.hide: return False
     if not bmv.is_boundary and include_hidden_boundary: return any(bme.hide for bme in bmv.link_edges)
     if not bmv.is_boundary: return False
     if not clip: return True
     co = to_mirror @ bmv.co
-    if 'x' in mirror and abs(co.x) <= threshold.x: return False
-    if 'y' in mirror and abs(co.y) <= threshold.y: return False
-    if 'z' in mirror and abs(co.z) <= threshold.z: return False
+    if 'x' in mirror and abs(co.x) <= threshold: return False
+    if 'y' in mirror and abs(co.y) <= threshold: return False
+    if 'z' in mirror and abs(co.z) <= threshold: return False
     return True
 
 def is_bmvert_corner(bmv : BMVert) -> bool:

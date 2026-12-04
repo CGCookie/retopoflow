@@ -21,7 +21,7 @@ Created by Jonathan Denning, Jonathan Lampel
 
 import bpy
 from bpy.types import Context, MirrorModifier
-from mathutils import Matrix, Vector
+from mathutils import Matrix
 from collections.abc import Iterator
 
 
@@ -58,21 +58,17 @@ def mirror_matrices(context: Context) -> tuple[Matrix, Matrix]:
     to_mirror = space.matrix_world.inverted_safe() @ obj.matrix_world
     return to_mirror, to_mirror.inverted_safe()
 
-def mirror_settings(context: Context) -> tuple[set[str], Vector, bool]:
-    ''' The clipping Mirror modifier's (axes, mirror-space threshold, clip) for the edit object. '''
-    axes, threshold, clip = set(), Vector((0, 0, 0)), False
+def mirror_settings(context: Context) -> tuple[set[str], float, bool]:
+    ''' The clipping Mirror modifier's (axes, merge threshold, clip) for the edit object. '''
+    # Compare the threshold against mirror-space coordinates as is, like Blender does.
+    axes, threshold, clip = set(), 0.0, False
     for mod in context.edit_object.modifiers:
         if mod.type != 'MIRROR': continue
         if not mod.use_clip: continue
         if mod.use_axis[0]: axes.add('x')
         if mod.use_axis[1]: axes.add('y')
         if mod.use_axis[2]: axes.add('z')
-        mt, s = mod.merge_threshold, mirror_space_object(context).scale
-        threshold = Vector((
-            mt / s.x if s.x else 0.0,
-            mt / s.y if s.y else 0.0,
-            mt / s.z if s.z else 0.0,
-        ))
+        threshold = mod.merge_threshold
         clip = mod.use_clip
     return axes, threshold, clip
 

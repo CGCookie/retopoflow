@@ -33,7 +33,6 @@ from typing import ClassVar
 from collections.abc import Callable
 
 from ..rfglobals import RFGlobals
-from ...addon_common.common.maths import sign_threshold
 from ...addon_common.common.blender_cursors import Cursors
 from ..common.accel import SourceCache
 from ..common.bmesh import get_bmesh_emesh
@@ -922,9 +921,9 @@ def create_curve_edit_logic(idname : str, label : str, description : str, *,
             pt_edit_orig = self.mirror_to @ pt_edit_orig
             th = self.mirror_threshold
             zero = {
-                'x': ('x' in self.mirror and (sign_threshold(co.x, th.x) != sign_threshold(pt_edit_orig.x, th.x) or sign_threshold(pt_edit_orig.x, th.x) == 0)),
-                'y': ('y' in self.mirror and (sign_threshold(co.y, th.y) != sign_threshold(pt_edit_orig.y, th.y) or sign_threshold(pt_edit_orig.y, th.y) == 0)),
-                'z': ('z' in self.mirror and (sign_threshold(co.z, th.z) != sign_threshold(pt_edit_orig.z, th.z) or sign_threshold(pt_edit_orig.z, th.z) == 0)),
+                'x': ('x' in self.mirror and (abs(pt_edit_orig.x) <= th or co.x * pt_edit_orig.x < 0)),
+                'y': ('y' in self.mirror and (abs(pt_edit_orig.y) <= th or co.y * pt_edit_orig.y < 0)),
+                'z': ('z' in self.mirror and (abs(pt_edit_orig.z) <= th or co.z * pt_edit_orig.z < 0)),
             }
             # iteratively zero out the component
             for _ in range(1000):

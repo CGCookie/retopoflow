@@ -57,7 +57,7 @@ from ..common.raycast import raycast_point_valid_sources, nearest_normal_valid_s
 from ..common.maths import lerp, bvec_to_point, point_to_bvec3, bvec_point_to_bvec4, bvec_vector_to_bvec4
 from ..common.maths import xform_point, xform_vector, local_to_world
 from ..common.accel import SourceCache
-from ..common.object import mirror_matrices
+from ..common.object import mirror_matrices, mirror_settings
 from ..common.snapping import source_snap_radius, source_snap_settings
 from ...addon_common.common import bmesh_ops as bmops
 from ...addon_common.common.bezier import interpolate_cubic
@@ -252,19 +252,9 @@ class Strokes_Logic:
         return self.mirror_from @ ((self.mirror_to @ pt3D_local) * s)
 
     def process_mirror(self, context):
-        self.mirror = set()
-        self.mirror_clip = False
-        self.mirror_threshold = 0
         self.ignore_correct_side = False
+        self.mirror, self.mirror_threshold, self.mirror_clip = mirror_settings(context)
         self.mirror_to, self.mirror_from = mirror_matrices(context)
-        for mod in context.edit_object.modifiers:
-            if mod.type != 'MIRROR': continue
-            if not mod.use_clip: continue
-            if mod.use_axis[0]: self.mirror.add('x')
-            if mod.use_axis[1]: self.mirror.add('y')
-            if mod.use_axis[2]: self.mirror.add('z')
-            self.mirror_threshold = mod.merge_threshold
-            self.mirror_clip = mod.use_clip
 
         if not self.mirror or not self.mirror_clip: return  # no mirroring or clipping
 
