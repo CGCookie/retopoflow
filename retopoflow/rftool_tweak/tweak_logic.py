@@ -1101,10 +1101,14 @@ class Tweak_Logic(SourceSnapMixin):
             if push_3d.length > radius3D:
                 push_3d = push_3d * (radius3D / push_3d.length)
             new_vert_world = (M @ bmv.co) + push_3d
-            new_pt = nearest_point_valid_sources(context, point_to_bvec3(new_vert_world), world=True, sources=self.sources, respect_clip_planes=True)
-            if new_pt is None:
-                continue
-            new_co = self.matrix_world_inv @ new_pt
+            # raycast from the view like the grabbed verts, so the vert can move onto a different source
+            new_xy = location_3d_to_region_2d(context.region, context.region_data, new_vert_world)
+            new_co = self.raycast_capped(context, bmv, new_xy) if new_xy else None
+            if new_co is None:
+                new_pt = nearest_point_valid_sources(context, point_to_bvec3(new_vert_world), world=True, sources=self.sources, respect_clip_planes=True)
+                if new_pt is None:
+                    continue
+                new_co = self.matrix_world_inv @ new_pt
             new_co = self.apply_slide_constraints(bmv, new_co)
             new_co = self.apply_mirror_clip(context, bmv, new_co)
             self.moved.write(bmv, new_co)
@@ -1141,9 +1145,12 @@ class Tweak_Logic(SourceSnapMixin):
             return a * amount if amount >= 0 else b * -amount
 
         def write_snapped(bmv, new_world):
-            new_pt = nearest_point_valid_sources(context, point_to_bvec3(new_world), world=True, sources=self.sources, respect_clip_planes=True)
-            if new_pt is None: return
-            new_co = self.matrix_world_inv @ new_pt
+            new_xy = None if self.is_bmvert_hidden(bmv) else location_3d_to_region_2d(context.region, context.region_data, new_world)
+            new_co = self.raycast_capped(context, bmv, new_xy) if new_xy else None
+            if new_co is None:
+                new_pt = nearest_point_valid_sources(context, point_to_bvec3(new_world), world=True, sources=self.sources, respect_clip_planes=True)
+                if new_pt is None: return
+                new_co = self.matrix_world_inv @ new_pt
             new_co = self.apply_slide_constraints(bmv, new_co)
             new_co = self.apply_mirror_clip(context, bmv, new_co)
             self.moved.write(bmv, new_co)
