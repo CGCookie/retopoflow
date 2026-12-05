@@ -619,6 +619,71 @@ def raycast_valid_sources(
     # return hit.xyz
 
 
+def source_near_disc(context : Context, obj : BObject, center2D : Vector, radius : float) -> bool:
+    ''' Whether the source's screen-space bounds come within radius of center2D. '''
+    rgn, r3d = context.region, context.region_data
+    M = obj.matrix_world
+    pts = [location_3d_to_region_2d(rgn, r3d, M @ Vector(co)) for co in obj.bound_box]
+    if any(pt is None for pt in pts): return True  # straddles the view plane, so its screen bounds are unknown
+    return (
+        min(pt.x for pt in pts) - radius <= center2D.x <= max(pt.x for pt in pts) + radius and
+        min(pt.y for pt in pts) - radius <= center2D.y <= max(pt.y for pt in pts) + radius
+    )
+
+
+def raycast_beside_sources(context : Context, point : Sequence[float], radius : float) -> dict | None:
+    ''' Stand-in hit for a screen point just off the source: on the ray through point, at the depth
+    of the nearest source silhouette within radius pixels. '''
+    rgn, r3d = context.region, context.region_data
+    point = Vector(point)
+    sources = [
+        source_xform_tuple(obj)
+        for obj in iter_all_valid_sources(context)
+        if source_near_disc(context, obj, point, radius)
+    ]
+    if not sources: return None
+
+    def raycast(d : Vector, r : float):
+        return raycast_valid_sources(context, point + d * r, respect_clip_planes=True, sources=sources)
+
+    # Rings from the center out, so the first ring to hit holds the source closest to point on screen
+    dirs = [Vector((math.cos(math.tau * i / 16), math.sin(math.tau * i / 16))) for i in range(16)]
+    r_empty = 0.0  # every direction misses at this radius, the center ray included
+    for frac in (0.25, 0.5, 0.75, 1.0):
+        r_ring = radius * frac
+        hits = [(d, hit) for d in dirs if (hit := raycast(d, r_ring))]
+        if hits: break
+        r_empty = r_ring
+    else:
+        return None
+
+    # Near a silhouette the depth changes fast across a few pixels, so a ring hit can sit well in
+    # front of the edge. Bisect each hit back toward the empty ring to find where the source starts.
+    nearest, r_nearest = None, math.inf
+    for d, hit in hits:
+        r_miss, r_hit = r_empty, r_ring
+        for _ in range(5):  # narrows the source edge to 1/32 of the ring spacing
+            r_mid = (r_miss + r_hit) / 2
+            if (hit_mid := raycast(d, r_mid)): r_hit, hit = r_mid, hit_mid
+            else: r_miss = r_mid
+        if r_hit < r_nearest: nearest, r_nearest = hit, r_hit
+
+    # The stand-in sits on the ray through point at the depth of that source and faces the viewer
+    ray_origin, ray_dir = ray_from_point(context, point)
+    co_world = region_2d_to_location_3d_stable(rgn, r3d, point, nearest['co_world'])
+    if not ray_origin or not ray_dir or co_world is None: return None
+    no_world = -ray_dir.xyz.normalized()
+    Me = context.edit_object.matrix_world
+    return {
+        'ray_world': (ray_origin, ray_dir),
+        'distance':  (co_world - ray_origin.xyz).length,
+        'co_local':  Me.inverted_safe() @ co_world,
+        'co_world':  co_world,
+        'no_local':  (Me.transposed().to_3x3() @ no_world).normalized(),
+        'no_world':  no_world,
+    }
+
+
 
 def raycast_point_valid_sources(context:Context, point_screen_or_world:Vector, **kwargs) -> Vector|None:
     ray_e_world, ray_d_world = ray_from_point(context, point_screen_or_world)

@@ -21,8 +21,6 @@ Created by Jonathan Denning, Jonathan Lampel
 
 import bpy
 from bpy.types import Context, Event, Area, SpaceView3D, View3DOverlay
-from bpy.types import Object as BObject
-from bpy_extras.view3d_utils import location_3d_to_region_2d
 from mathutils import Vector, Matrix
 
 from typing import Protocol, cast
@@ -37,26 +35,12 @@ from ..common.bpy_helper import bpy_ops_retopoflow, RFCORE_OPERATOR_BL_IDNAME, i
 from ..common.drawing import Drawing
 from ..common.operator import RFOperator, execute_operator, RFKeyMaps
 from ..common.raycast import (
-    raycast_valid_sources, size2D_to_size, mouse_from_event, ray_from_point,
-    region_2d_to_location_3d_stable, is_point_occluded,
+    raycast_valid_sources, raycast_beside_sources, size2D_to_size, mouse_from_event, is_point_occluded,
 )
-from ..common.sources import iter_all_valid_sources, source_xform_tuple
 from ...addon_common.common.maths import Color, clamp
 from ...addon_common.common import gpustate
 from ...addon_common.common.maths import Direction, Vec, Point, Point2D, Vec2D
 from ..common.easing import CubicEaseIn
-
-
-def source_near_disc(context : Context, obj : BObject, center2D : Vector, radius : float) -> bool:
-    ''' Whether the source's screen-space bounds come within radius of center2D. '''
-    rgn, r3d = context.region, context.region_data
-    M = obj.matrix_world
-    pts = [location_3d_to_region_2d(rgn, r3d, M @ Vector(co)) for co in obj.bound_box]
-    if any(pt is None for pt in pts): return True  # straddles the view plane, so its screen bounds are unknown
-    return (
-        min(pt.x for pt in pts) - radius <= center2D.x <= max(pt.x for pt in pts) + radius and
-        min(pt.y for pt in pts) - radius <= center2D.y <= max(pt.y for pt in pts) + radius
-    )
 
 
 _reach_visible : dict[int, bool] = {}  # bm vert index -> not occluded, for the current view
@@ -282,7 +266,8 @@ def create_falloff_brush(
             hit = raycast_valid_sources(context, self.mouse, respect_clip_planes=True)
             off_source = not hit
             if off_source:
-                hit = self._raycast_beside_source(context)
+                # lets the edge of the brush still work the verts along a silhouette
+                hit = raycast_beside_sources(context, self.mouse, self.radius)
             # print(f'  {hit=}')
             if not hit:
                 return
@@ -310,58 +295,6 @@ def create_falloff_brush(
             self.hit_z = Direction(rmat @ Direction.Z())
             self.hit_rmat = rmat
             self.hit_off_source = off_source
-
-        def _raycast_beside_source(self, context : Context) -> dict | None:
-            ''' Stand-in hit for a cursor just off the source, so the edge of the brush can still
-            work the verts along a silhouette. Shaped like a raycast_valid_sources hit. '''
-            rgn, r3d = context.region, context.region_data
-            mouse = Vector(self.mouse)
-            radius = self.radius
-            sources = [
-                source_xform_tuple(obj)
-                for obj in iter_all_valid_sources(context)
-                if source_near_disc(context, obj, mouse, radius)
-            ]
-            if not sources: return None
-
-            def raycast(d : Vector, r : float):
-                return raycast_valid_sources(context, mouse + d * r, respect_clip_planes=True, sources=sources)
-
-            # Rings from the center out, so the first ring to hit holds the source closest to the cursor on screen
-            dirs = [Vector((math.cos(math.tau * i / 16), math.sin(math.tau * i / 16))) for i in range(16)]
-            r_empty = 0.0  # every direction misses at this radius, the cursor ray included
-            for frac in (0.25, 0.5, 0.75, 1.0):
-                r_ring = radius * frac
-                hits = [(d, hit) for d in dirs if (hit := raycast(d, r_ring))]
-                if hits: break
-                r_empty = r_ring
-            else:
-                return None
-
-            # Near a silhouette the depth changes fast across a few pixels, so a ring hit can sit well in
-            # front of the edge. Bisect each hit back toward the empty ring to find where the source starts.
-            nearest, r_nearest = None, math.inf
-            for d, hit in hits:
-                r_miss, r_hit = r_empty, r_ring
-                for _ in range(5):  # narrows the source edge to 1/32 of the ring spacing
-                    r_mid = (r_miss + r_hit) / 2
-                    if (hit_mid := raycast(d, r_mid)): r_hit, hit = r_mid, hit_mid
-                    else: r_miss = r_mid
-                if r_hit < r_nearest: nearest, r_nearest = hit, r_hit
-
-            # The center sits on the cursor ray at the depth of that source and faces the viewer, as the brush draws there
-            ray_origin, ray_dir = ray_from_point(context, mouse)
-            co_world = region_2d_to_location_3d_stable(rgn, r3d, mouse, nearest['co_world'])
-            if not ray_origin or not ray_dir or co_world is None: return None
-            no_world = -ray_dir.xyz.normalized()
-            Met = context.edit_object.matrix_world.transposed()
-            return {
-                'ray_world': (ray_origin, ray_dir),
-                'distance':  (co_world - ray_origin.xyz).length,
-                'co_world':  co_world,
-                'no_world':  no_world,
-                'no_local':  (Met.to_3x3() @ no_world).normalized(),
-            }
 
         def draw_postpixel(self, context : Context):
             if not RFBrush_Falloff.operator:

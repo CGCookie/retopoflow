@@ -30,7 +30,8 @@ from ..rfglobals import RFGlobals
 from ..preferences import RF_Prefs
 from .bmesh import get_bmesh_emesh
 from .bmesh_maths import is_bmvert_hidden
-from .raycast import ray_from_mouse, raycast_valid_sources, mouse_from_event
+from .drawing import Drawing
+from .raycast import ray_from_mouse, raycast_valid_sources, raycast_beside_sources, mouse_from_event
 from ...addon_common.common import bmesh_ops as bmops
 from ...addon_common.common.blender_preferences import mouse_drag
 
@@ -163,16 +164,21 @@ def restore_selected(
 
 
 def hovered_bmelem(context : Context, event : Event, distance2d, nearest_bmv, nearest_bme, nearest_bmf):
-    ''' Nearest unhidden element the select mode allows, and the source point it was measured
-    from. Both None when the cursor is off the source. Dragging and clicking both pick through
-    here so they measure the same boundary. '''
-    hit = raycast_valid_sources(context, mouse_from_event(event), respect_clip_planes=True)
-    if not hit: return (None, None)
+    ''' Return the nearest unhidden selectable element within distance2d of the cursor and the source point
+    under the cursor, or None if it's off the source. '''
+    mouse = mouse_from_event(event)
+    hit = raycast_valid_sources(context, mouse, respect_clip_planes=True)
+    on_source = hit is not None
+    if not on_source:
+        # a cursor just past a silhouette should still reach the verts
+        hit = raycast_beside_sources(context, mouse, Drawing.scale(distance2d) or 0)
+        if not hit: return (None, None)
     co = hit['co_local']
     nearest_bmv.update(context, co, distance2d=distance2d, filter_fn=lambda bmv: not is_bmvert_hidden(context, bmv))
     nearest_bme.update(context, co, distance2d=distance2d, filter_fn=lambda bme: not any(is_bmvert_hidden(context, bmv) for bmv in bme.verts))
     nearest_bmf.update(context, co, distance2d=distance2d, filter_fn=lambda bmf: not any(is_bmvert_hidden(context, bmv) for bmv in bmf.verts))
     mode = context.tool_settings.mesh_select_mode
+    if not on_source: co = None
     for allowed, bmelem in zip(mode, (nearest_bmv.bmv, nearest_bme.bme, nearest_bmf.bmf)):
         if allowed and bmelem is not None: return (bmelem, co)
     return (None, co)
