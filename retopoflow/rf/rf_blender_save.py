@@ -130,18 +130,25 @@ class RetopoFlow_Blender_Save:
             space.clip_end   = orig_clip['end']
 
             # scale meshes
-            prev_factor = normalize_opts['mesh scaling factor']
-            M = Matrix.Scale(1.0 / prev_factor, 4)
             sources = RetopoFlow_Blender_Objects.get_sources()
             target = RetopoFlow_Blender_Objects.get_target()
-            for obj in RetopoFlow_Blender_Objects.get_transform_roots(chain(sources, [target])):
-                if not obj: continue
-                rot = obj.rotation_euler.copy()  # store original rotation
-                obj.matrix_world = M @ obj.matrix_world
-               # Restore rotation if there is a mismatch (#1367),
-               # likely due to object being rotated while is was hidden from the viewport.
-                if obj.rotation_euler != rot:
-                    obj.rotation_euler = rot
+            transforms = normalize_opts.get('original transforms')
+            if transforms:
+                for obj in chain(sources, [target]):
+                    if not obj or obj.name not in transforms: continue
+                    RetopoFlow_Blender_Objects.set_transform(obj, transforms[obj.name])
+            else:
+                # Session data from 3.4.11 and older has a scaling factor and no transforms
+                prev_factor = normalize_opts['mesh scaling factor']
+                M = Matrix.Scale(1.0 / prev_factor, 4)
+                for obj in RetopoFlow_Blender_Objects.get_transform_roots(chain(sources, [target])):
+                    if not obj: continue
+                    rot = obj.rotation_euler.copy()  # store original rotation
+                    obj.matrix_world = M @ obj.matrix_world
+                    # Restore rotation if there is a mismatch (#1367),
+                    # likely due to object being rotated while is was hidden from the viewport.
+                    if obj.rotation_euler != rot:
+                        obj.rotation_euler = rot
 
             if target:
                 try:

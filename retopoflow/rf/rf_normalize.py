@@ -123,52 +123,17 @@ class RetopoFlow_Normalize:
         if mesh in {'SCALE', 'RESTORE'}:
             fac = (factor if mesh == 'SCALE' else 1.0) or 0.0
             if fac > 0.0:
-                prev_factor = normalize_opts['mesh scaling factor']
+                # Write the transforms stored by init_normalize
+                transforms = normalize_opts['normalized transforms' if mesh == 'SCALE' else 'original transforms']
                 sources = RetopoFlow_Blender_Objects.get_sources()
-                targets = [rf_target]
-                objects = RetopoFlow_Blender_Objects.get_transform_roots(chain(sources, targets))
-
-                if mesh == 'RESTORE':
-                    # Restore original scales directly to the original (stored) ones
-                    mesh_scales = normalize_opts.get('mesh scales', {})
-                    for obj in objects:
-                        if not obj:
-                            continue
-                        if obj.name not in mesh_scales:
-                            continue
-                        before_scale = obj.scale.copy()
-                        orig_scale = mesh_scales[obj.name]
-                        # Calculate the scale_ratio needed to restore original scale.
-                        if all(s != 0 for s in before_scale):
-                            # Average per-axis ratios for uniform scaling.
-                            ratios = [orig_scale[i] / before_scale[i] for i in range(3)]
-                            scale_ratio = sum(ratios) / 3.0
-                        else:
-                            # If any axis is zero, use 1.0 to avoid division by zero.
-                            scale_ratio = 1.0
-                        M = Matrix.Scale(scale_ratio, 4)
-                        armature = next((mod.object for mod in obj.modifiers if mod.type == 'ARMATURE'), None)
-                        if not armature:
-                            obj.matrix_world = M @ obj.matrix_world
-                        else:
-                            print(f'  {obj.name} has an armature modifier with object {armature.name}')
-                            obj.matrix_world = M @ obj.matrix_world
-                        print(f'  {obj.name} scale from: {before_scale} to: {obj.scale} (target: {orig_scale})')
-                else:
-                    # Scale to unit box
-                    scale_ratio = fac / prev_factor
-                    M = Matrix.Scale(scale_ratio, 4)
-                    for obj in objects:
-                        if not obj: continue
-                        before_scale = obj.scale.copy()
-                        armature = next((mod.object for mod in obj.modifiers if mod.type == 'ARMATURE'), None)
-                        if not armature:
-                            obj.matrix_world = M @ obj.matrix_world
-                        else:
-                            print(f'  {obj.name} has an armature modifier with object {armature.name}')
-                            obj.matrix_world = M @ obj.matrix_world
-                        print(f'  {obj.name} scale from: {before_scale} to: {obj.scale}')
-                normalize_opts['mesh scaling factor'] = fac
+                for obj in chain(sources, [rf_target]):
+                    if obj.name not in transforms: continue     # children follow their parents
+                    before_scale = obj.scale.copy()
+                    RetopoFlow_Blender_Objects.set_transform(obj, transforms[obj.name])
+                    print(f'  {obj.name} scale from: {before_scale} to: {obj.scale}')
+                # Update matrix_world of these objects and their children while the target is visible.
+                # Blender does not update hidden objects.
+                bpy.context.view_layer.update()
         elif mesh == 'IGNORE':
             pass
         else:
@@ -222,20 +187,25 @@ class RetopoFlow_Normalize:
             'location': r3d.view_location,
         }
 
-        # store original mesh scales
-        print('RetopoFlow: storing original mesh scales')
-        sources = RetopoFlow_Blender_Objects.get_sources()
-        rf_target = RetopoFlow_Blender_Objects.get_target()
-        mesh_scales = {}
-        for obj in chain(sources, [rf_target] if rf_target else []):
-            if obj:
-                mesh_scales[obj.name] = obj.scale.copy()
-                print(f'  {obj.name}: {obj.scale}')
-        normalize_opts['mesh scales'] = mesh_scales
-
         print('RetopoFlow: computing unit scaling factor')
         normalize_opts['unit scaling factor'] = self._compute_unit_scaling_factor()
         print(f'  Unit scaling factor: {self.unit_scaling_factor}')
+
+        # Store the original and the normalized transform of each object. Children follow their parents.
+        print('RetopoFlow: storing original and normalized transforms')
+        sources = RetopoFlow_Blender_Objects.get_sources()
+        rf_target = RetopoFlow_Blender_Objects.get_target()
+        objects = RetopoFlow_Blender_Objects.get_transform_roots(chain(sources, [rf_target]))
+        get_transform = RetopoFlow_Blender_Objects.get_transform
+        sessionoptions['normalize', 'original transforms'] = { obj.name: get_transform(obj) for obj in objects }
+        M = Matrix.Scale(self.unit_scaling_factor, 4)
+        for obj in objects:
+            armature = next((mod.object for mod in obj.modifiers if mod.type == 'ARMATURE'), None)
+            if armature: print(f'  {obj.name} has an armature modifier with object {armature.name}')
+            before_scale = obj.scale.copy()
+            obj.matrix_world = M @ obj.matrix_world
+            print(f'  {obj.name} scale: {before_scale} normalized: {obj.scale}')
+        sessionoptions['normalize', 'normalized transforms'] = { obj.name: get_transform(obj) for obj in objects }
 
         self.start_normalize()
 

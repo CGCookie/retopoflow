@@ -875,7 +875,6 @@ class SessionOptions:
 
         'normalize': {
             'unit scaling factor': None,
-            'mesh scaling factor': 1.0,
             'view scaling factor': 1.0,
             'clip distances': {
                 'start': None,
@@ -885,7 +884,8 @@ class SessionOptions:
                 'distance': None,
                 'location': None,
             },
-            'mesh scales': {},  # store original scales by object name
+            'original transforms': {},    # location, rotation and scale by object name
+            'normalized transforms': {},  # the same objects scaled to the unit box
         },
 
         'blender': {

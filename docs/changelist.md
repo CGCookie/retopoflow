@@ -7,6 +7,7 @@ This document contains details about what has changed in RetopoFlow since versio
 - Slightly improved general performance
 - Added options.py variable to save files to user directory
 - Fixed incorrect scaling on save then undo
+- Fixed starting RetopoFlow when in quad view
 
 ### RetopoFlow 3.4.9&rarr;3.4.10
 

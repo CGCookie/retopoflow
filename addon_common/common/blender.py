@@ -361,7 +361,8 @@ class BlenderSettings:
     def quadview_get(): return bool(get_view3d_space().region_quadviews)
     @staticmethod
     def quadview_toggle():
-        bpy.ops.screen.region_quadview({'area': get_view3d_area(), 'region': BlenderSettings._get_region(label='window')})
+        with bpy.context.temp_override(area=get_view3d_area(), region=BlenderSettings._get_region(label='window')):
+            bpy.ops.screen.region_quadview()
     @staticmethod
     def quadview_set(v):
         if BlenderSettings.quadview_get() != v: BlenderSettings.quadview_toggle()

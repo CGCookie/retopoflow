@@ -975,7 +975,7 @@ class RFMesh():
             is_vert_vis = self._gen_is_vis(is_visible)
 
             is_edge_vis = lambda bme: (
-                is_valid(bme) and 
+                is_valid(bme) and
                 any(is_vert_vis(bmv) for bmv in bme.verts)
             )
 
@@ -1503,6 +1503,8 @@ class RFTarget(RFMesh):
         yz_symmetry_accel = rftarget_copy.yz_symmetry_accel if rftarget_copy else None
 
         super().__setup__(obj, bme=bme, deform=False)
+        # Undo copies are made while the object is hidden and matrix_world can be stale
+        if rftarget_copy: self.xform = rftarget_copy.xform
         # if Mirror modifier is attached, set up symmetry to match
         self.setup_mirror()
         self.setup_displace()
@@ -1794,7 +1796,7 @@ class RFTarget(RFMesh):
         # Update the normal
         bmv1.normal = norm
         self.bme.normal_update()
-        
+
         # Return wrapped vert
         return self._wrap_bmvert(bmv1)
 

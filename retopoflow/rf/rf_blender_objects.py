@@ -149,6 +149,27 @@ class RetopoFlow_Blender_Objects:
         return [o for o in objs if not inherits_from_set(o)]
 
     @staticmethod
+    def get_transform(obj):
+        # Location, rotation and scale as plain lists, so they can be stored as JSON.
+        return {
+            'location':            list(obj.location),
+            'rotation_euler':      list(obj.rotation_euler),
+            'rotation_quaternion': list(obj.rotation_quaternion),
+            'rotation_axis_angle': list(obj.rotation_axis_angle),
+            'scale':               list(obj.scale),
+        }
+
+    @staticmethod
+    def set_transform(obj, transform):
+        # Writing these values keeps them exact. Writing a matrix makes Blender recompute
+        # rotation and scale, which changes negative scales.
+        obj.location            = transform['location']
+        obj.rotation_euler      = transform['rotation_euler']
+        obj.rotation_quaternion = transform['rotation_quaternion']
+        obj.rotation_axis_angle = transform['rotation_axis_angle']
+        obj.scale               = transform['scale']
+
+    @staticmethod
     def create_new_target(context, *, matrix_world=None):
         auto_edit_mode = bpy.context.preferences.edit.use_enter_edit_mode # working around blender bug, see https://github.com/CGCookie/retopoflow/issues/786
         bpy.context.preferences.edit.use_enter_edit_mode = False
