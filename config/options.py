@@ -904,14 +904,19 @@ class SessionOptions:
         cls.set('disabled', False)
 
     @classmethod
-    def has_active_session_data(cls, *, use_cache: bool = True) -> bool:
+    def has_active_session_data(cls) -> bool:
         '''Check if session data exists in the text datablock and is not disabled.
         Returns:
             True if session data exists in the text datablock and is not disabled, False otherwise.
         '''
-        if not cls.has_session_data(use_cache=use_cache): return False
-        data = cls._get_data(use_cache=use_cache)
-        return data['disabled'] if 'disabled' in data else True
+        if cls.textblockname not in bpy.data.texts: return False
+        # Read the text block without the cache and without writing, so poll and draw can call this on a file that was just opened.
+        try:
+            data = json.loads(bpy.data.texts[cls.textblockname].as_string())
+        except ValueError:
+            # The text is empty or is not JSON. 3.4.8 and older did not store JSON here.
+            return False
+        return not data.get('disabled', False)
 
     @classmethod
     def has_session_data(cls, *, use_cache: bool = True) -> bool:

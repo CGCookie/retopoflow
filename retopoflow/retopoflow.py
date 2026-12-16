@@ -117,6 +117,9 @@ class RetopoFlow(
     #     self.workspace = workspace_duplicate(name='RetopoFlow')
     #     self.scene = scene_duplicate(name='RetopoFlow')
 
+    def prestart(self):
+        sessionoptions.clear()
+
     def start(self):
         bpy.ops.ed.undo_push(message="RetopoFlow Entry")
 

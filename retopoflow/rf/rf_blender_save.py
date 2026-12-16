@@ -108,7 +108,8 @@ class RetopoFlow_Blender_Save:
             )
 
         # restore blender settings
-        if sessionoptions.has_session_data():
+        # Files saved from inside Retopoflow don't need to be restored
+        if sessionoptions.has_active_session_data():
             data = dict(sessionoptions['blender'])
             print(f'RetopoFlow: Restoring Session Data')
             print(f'  {data}')
@@ -118,37 +119,28 @@ class RetopoFlow_Blender_Save:
             space = get_view3d_space()
             r3d = space.region_3d
             normalize_opts = sessionoptions['normalize']
-
-            # scale view
-            orig_view = normalize_opts['view']
-            r3d.view_distance = orig_view['distance']
-            r3d.view_location = Vector(orig_view['location'])
-
-            # scale clip start and end
-            orig_clip = normalize_opts['clip distances']
-            space.clip_start = orig_clip['start']
-            space.clip_end   = orig_clip['end']
-
-            # scale meshes
             sources = RetopoFlow_Blender_Objects.get_sources()
             target = RetopoFlow_Blender_Objects.get_target()
             transforms = normalize_opts.get('original transforms')
+
             if transforms:
+                # scale view
+                orig_view = normalize_opts['view']
+                r3d.view_distance = orig_view['distance']
+                r3d.view_location = Vector(orig_view['location'])
+
+                # scale clip start and end
+                orig_clip = normalize_opts['clip distances']
+                space.clip_start = orig_clip['start']
+                space.clip_end   = orig_clip['end']
+
+                # scale meshes
                 for obj in chain(sources, [target]):
                     if not obj or obj.name not in transforms: continue
                     RetopoFlow_Blender_Objects.set_transform(obj, transforms[obj.name])
             else:
-                # Session data from 3.4.11 and older has a scaling factor and no transforms
-                prev_factor = normalize_opts['mesh scaling factor']
-                M = Matrix.Scale(1.0 / prev_factor, 4)
-                for obj in RetopoFlow_Blender_Objects.get_transform_roots(chain(sources, [target])):
-                    if not obj: continue
-                    rot = obj.rotation_euler.copy()  # store original rotation
-                    obj.matrix_world = M @ obj.matrix_world
-                    # Restore rotation if there is a mismatch (#1367),
-                    # likely due to object being rotated while is was hidden from the viewport.
-                    if obj.rotation_euler != rot:
-                        obj.rotation_euler = rot
+                # Session data from 3.4.10 and older has no transforms, and its view and clip can be empty
+                print('RetopoFlow: session data has no transforms. View, clip distances and object scales were not restored')
 
             if target:
                 try:
@@ -159,7 +151,7 @@ class RetopoFlow_Blender_Save:
                 except:
                     pass
 
-            sessionoptions.clear()
+        sessionoptions.clear()
 
         # unmark all objects
         RetopoFlow_Blender_Objects.unmark_sources_target()
