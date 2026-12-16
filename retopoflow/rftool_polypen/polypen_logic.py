@@ -59,9 +59,11 @@ from ..common.raycast import (
     nearest_point_valid_sources,
     raycast_valid_sources,
     raycast_point_valid_sources,
+    slide_onto_mirror_planes,
     mouse_from_event,
     vec_forward,
 )
+from ..common.sources import source_xform_tuple, iter_all_valid_sources
 from ..common.maths import (
     direction_to_bvec4,
     view_forward_direction,
@@ -1915,17 +1917,18 @@ class PP_Logic:
                 pass
 
     def correct_mirror_side(self, context, co, bmvs_based):
+        ''' Returns co and whether it was moved onto the mirror '''
         # make sure co is on same side of mirror as bmvs_based
         mirror = set()
         if has_mirror_x(context): mirror.add('x')
         if has_mirror_y(context): mirror.add('y')
         if has_mirror_z(context): mirror.add('z')
-        if not mirror: return co
+        if not mirror: return co, False
         mt = mirror_threshold(context)
-        if mt is None: return co
+        if mt is None: return co, False
         # work in mirror space, where the mirror planes are the axis planes
         to_mirror, from_mirror = mirror_matrices(context)
-        co = to_mirror @ co
+        co_mirror = to_mirror @ co
         signs = [
             Vector((sign_threshold(c.x, mt), sign_threshold(c.y, mt), sign_threshold(c.z, mt)))
             for c in (to_mirror @ bmv.co for bmv in bmvs_based)
@@ -1935,12 +1938,17 @@ class PP_Logic:
             next((s.y for s in signs if s.y != 0), 0),
             next((s.z for s in signs if s.z != 0), 0),
         )
-        # if using scale * mt * 2, the vert will be created far enough away from mirror to move freely
-        # if using 0, the vert is created at mirror, and it will not be allowed to move away from mirror if clipping is enabled
-        if 'x' in mirror and sx != 0 and sign_threshold(co.x, mt) != sx: co.x = 0 # sx * mt * 2
-        if 'y' in mirror and sy != 0 and sign_threshold(co.y, mt) != sy: co.y = 0 # sy * mt * 2
-        if 'z' in mirror and sz != 0 and sign_threshold(co.z, mt) != sz: co.z = 0 # sz * mt * 2
-        return from_mirror @ co
+        zero = (
+            'x' in mirror and sx != 0 and sign_threshold(co_mirror.x, mt) != sx,
+            'y' in mirror and sy != 0 and sign_threshold(co_mirror.y, mt) != sy,
+            'z' in mirror and sz != 0 and sign_threshold(co_mirror.z, mt) != sz,
+        )
+        if not any(zero): return co, False
+        # Slide co along the sources onto the mirror. The vert can't leave the mirror while clipping is enabled.
+        sources =[source_xform_tuple(obj) for obj in iter_all_valid_sources(context)]
+        M, Mi = self.matrix_world @ from_mirror, to_mirror @ self.matrix_world_inv
+        co_mirror = slide_onto_mirror_planes(context, co_mirror, zero, M, Mi, sources)
+        return from_mirror @ co_mirror, True
 
     def commit(self, context, event):
         # apply the change
@@ -2222,9 +2230,9 @@ class PP_Logic:
                                     if snapped := nearest_point_valid_sources(context, self.matrix_world @ split_co, respect_clip_planes=True):
                                         split_co = self.matrix_world_inv @ snapped
                 else:
-                    co = self.correct_mirror_side(context, self.hit, [bmv0])
+                    co, on_mirror = self.correct_mirror_side(context, self.hit, [bmv0])
                     bmv1 = self.bm.verts.new(co)
-                    snap_verts.append(bmv1)
+                    if not on_mirror: snap_verts.append(bmv1)
                     wire_end_verts.append(bmv1)
 
                 if not splits:
@@ -2391,9 +2399,9 @@ class PP_Logic:
                 if self.nearest.bmv:
                     bmv = self.nearest.bmv
                 else:
-                    co = self.correct_mirror_side(context, self.hit, self.bme.verts)
+                    co, on_mirror = self.correct_mirror_side(context, self.hit, self.bme.verts)
                     bmv = self.bm.verts.new(co)
-                    snap_verts.append(bmv)
+                    if not on_mirror: snap_verts.append(bmv)
                 bmf = next(iter(bmops.shared_link_faces([bmv0, bmv1, bmv])), None)
                 select_now = [bmv]
                 select_later = []
@@ -2431,15 +2439,15 @@ class PP_Logic:
                 if self.bmv2:
                     bmv2 = self.bmv2
                 else:
-                    co2 = self.correct_mirror_side(context, self.hit2, self.bme.verts)
+                    co2, on_mirror = self.correct_mirror_side(context, self.hit2, self.bme.verts)
                     bmv2 = self.bm.verts.new(co2)
-                    snap_verts.append(bmv2)
+                    if not on_mirror: snap_verts.append(bmv2)
                 if self.bmv3:
                     bmv3 = self.bmv3
                 else:
-                    co3 = self.correct_mirror_side(context, self.hit3, self.bme.verts)
+                    co3, on_mirror = self.correct_mirror_side(context, self.hit3, self.bme.verts)
                     bmv3 = self.bm.verts.new(co3)
-                    snap_verts.append(bmv3)
+                    if not on_mirror: snap_verts.append(bmv3)
                 bmf = self.bm.faces.new(order_bmvs_for_new_bmf(self.bme, (bmv0, bmv1, bmv2, bmv3)))
                 shade_new_bmfaces([bmf], context.edit_object.active_material_index)
                 orient_bmfs.append(bmf)
@@ -2460,9 +2468,9 @@ class PP_Logic:
                 if self.nearest.bmv:
                     bmv = self.nearest.bmv
                 else:
-                    co = self.correct_mirror_side(context, self.hit, self.bmf.verts)
+                    co, on_mirror = self.correct_mirror_side(context, self.hit, self.bmf.verts)
                     bmv = self.bm.verts.new(co)
-                    snap_verts.append(bmv)
+                    if not on_mirror: snap_verts.append(bmv)
                 _, bmv_new = edge_split(self.bme, bmev0, 0.5)
                 bmesh.ops.weld_verts(self.bm, targetmap={bmv_new: bmv})
                 select_now = [bmv]
