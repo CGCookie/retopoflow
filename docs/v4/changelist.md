@@ -16,6 +16,7 @@ This document contains details about what has changed in Retopoflow in version 4
 - Fixed issue with the Tweak Brush in large scenes with a close near clip plane
 - Fixed issue with snapping when an object is close behind in perspective view
 - Fixed issue with a couple non-preference settings showing up in the preferences
+- Fixed a couple edge cases with saving while Retopoflow is running
 
 ### 4.2.2
 
