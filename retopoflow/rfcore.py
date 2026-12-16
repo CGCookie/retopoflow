@@ -616,7 +616,7 @@ class RFCore:
 
         if prefs.setup_fade_inactive:
             def show_fade_inactive(space):
-                RFCore.resetter['space.overlay.show_fade_inactive'] = True
+                RFCore.resetter[(space, 'overlay.show_fade_inactive')] = True
             for s in iter_all_view3d_spaces():
                 show_fade_inactive(s)
 
@@ -787,6 +787,17 @@ class RFCore:
             if not getattr(RFCore, 'is_saving', False):
                 bpy.context.scene.retopoflow.saved_tool = ''
 
+        def restore_split_view_overlays():
+            # a view split off while RF runs copies RF's overlays and has no stored value
+            spaces = list(iter_all_view3d_spaces())
+            for attr in ('show_retopology', 'show_fade_inactive'):
+                stored = [RFCore.resetter.previous_value((space, f'overlay.{attr}')) for space in spaces]
+                other_view_value = next((value for value in stored if value is not None), None)
+                if other_view_value is None: continue
+                for space, value in zip(spaces, stored):
+                    if value is None:
+                        setattr(space.overlay, attr, other_view_value)
+
         try:
             attempt('reset the statusbar', reset_statusbar)
             attempt('walk the active RetopoFlow operators', stop_active_operators)
@@ -800,6 +811,7 @@ class RFCore:
             attempt('clean up the mirror', lambda: mirror.cleanup_mirror(bpy.context))
             attempt('restore user keymaps', lambda: restore_user_keymaps(bpy.context))
             attempt('restore conflicting keymaps', lambda: restore_conflicting_keymaps(bpy.context))
+            attempt('restore overlays in split 3D views', restore_split_view_overlays)
         finally:
             attempt('restore the Blender settings', RFCore.resetter.reset)
 
@@ -965,15 +977,18 @@ class RFCore:
             return
         RFCore.is_saving = True
         bpy.context.scene.retopoflow.saved_tool = RFCore.selected_RFTool_idname
-        bl_ui.space_toolsystem_common.activate_by_id(bpy.context, 'VIEW_3D', 'builtin.move')
+        # Hook handle_save_post first so it still runs if the switch below raises.
         bpy.app.handlers.save_post.append(RFCore.handle_save_post)
+        bpy.app.handlers.save_post_fail.append(RFCore.handle_save_post)
+        RFCore.switch_to_tool('builtin.move') # another add-on's save can have no area or window in context
 
     @staticmethod
     def handle_save_post(_path_blend : str):
         bpy.app.handlers.save_post.remove(RFCore.handle_save_post)
+        bpy.app.handlers.save_post_fail.remove(RFCore.handle_save_post)
         # if bpy.context.scene.retopoflow.saved_tool: RFCore.quick_switch_to_reset(bpy.context.scene.retopoflow.saved_tool)
         if bpy.context.scene.retopoflow.saved_tool:
-            bl_ui.space_toolsystem_common.activate_by_id(bpy.context, 'VIEW_3D', bpy.context.scene.retopoflow.saved_tool)
+            RFCore.switch_to_tool(bpy.context.scene.retopoflow.saved_tool)
         bpy.context.scene.retopoflow.saved_tool = ''
         if hasattr(RFCore, 'is_saving'):
             del RFCore.is_saving

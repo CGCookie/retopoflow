@@ -131,6 +131,11 @@ class Resetter:
             print(f'  Exception: {e}')
             raise e
 
+    def previous_value(self, key : Key) -> object:
+        ''' Return the value key had before it was set, or None if key is not stored. '''
+        stored = self._previous.get(key)
+        return stored[0] if stored else None
+
     def __delitem__(self, key : Key):
         value, _, _ = self._previous[key]
         # print(f'Resetter {self._label}: reset {key} <- {value} ({type(value)})')
