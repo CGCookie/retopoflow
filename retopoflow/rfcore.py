@@ -963,10 +963,13 @@ class RFCore:
         RFCore.event_mouse = (x, y)
 
     @staticmethod
+    @bpy.app.handlers.persistent
     def handle_exit_pre(_is_not_background_process : bool):
         # Any add-on unregistering before RF can reset the active tool
         if RFCore.selected_RFTool_idname:
             bl_ui.space_toolsystem_common.activate_by_id(bpy.context, 'VIEW_3D', 'builtin.move')
+            # Blender saves preferences on quit without updating keymaps, so store the restored keymaps now
+            bpy.context.window_manager.keyconfigs.update()
         RFCore.is_exiting = True
         RFCore.unwrap_tool_change()
 
@@ -1394,6 +1397,16 @@ class RFCore_Operator(RFRegisterClass, bpy.types.Operator):
 
         print('RFCore_Operator executing')
         return {'RUNNING_MODAL'}
+
+    def cancel(self, context : Context):
+        # Blender 5.0 and before doesn't have exit_pre handler. On quit, Blender cancels modal operators
+        # before it saves preferences, so stop RF here to restore the theme and keymaps first.
+        if not RFCore.is_running: return
+        # Closing one window also cancels its operators. Blender removes that window from the list first.
+        if context.window not in context.window_manager.windows[:]: return
+        RFCore.stop()
+        # Blender saves preferences on quit without updating keymaps, so store the restored keymaps now
+        context.window_manager.keyconfigs.update()
 
     def modal(self, context : Context, event : Event) -> set[str]:
         # print(f'MODAL {event.type} {event.value}')
