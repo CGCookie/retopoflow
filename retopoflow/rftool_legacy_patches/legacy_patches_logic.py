@@ -396,7 +396,7 @@ def run_surface_tangents(sv, toward):
 def quad_is_sound(q):
     ''' Whether four corners in ring order make an acceptable quad. True if no sides of
     zero length, a turn at every corner, and no fold across a diagonal. '''
-    MIN_TURN = 35.0     # a corner nearer straight than this is a vert along a side: a run bent less is an L to fill, not a quad
+    MIN_TURN = 20.0     # a corner more straight than this is considered a vert along a side
     MAX_WARP = 45.0
     sides = [q[(i + 1) % 4] - q[i] for i in range(4)]
     if min(s.length for s in sides) < 1e-9: return False
@@ -3867,6 +3867,34 @@ class LegacyPatches_Logic:
                     base[i] = w.co - prev_cos[i]
                 used_welds.update(chosen.values())
 
+            def weld_free_ends_row0(base, welds, intended):
+                ''' Weld a free end of the first row onto the far vert of an open edge at that end,
+                when its step points along that edge. Mutates base and welds. '''
+                MAX_WEDGE = 35.0    # quad_squareness refuses a corner under 35 degrees, so no quad fits a narrower gap
+                for i_end, i_prev in ((0, 1), (n - 1, n - 2)):
+                    if i_end in welds or base[i_end].length_squared < 1e-14: continue
+                    v = sv[i_end]
+                    step = base[i_end].normalized()
+                    best, best_wedge = None, MAX_WEDGE
+                    for _bme, w in open_edges_at(v, (bmes[-1] if i_end == n - 1 else bmes[0],)):
+                        if w in run_verts or w in used_welds: continue
+                        d = w.co - v.co
+                        if d.length_squared < 1e-14: continue
+                        d = d.normalized()
+                        if leans_back(d, i_end): continue
+                        wedge = angle_deg(step, d)
+                        if wedge < best_wedge: best, best_wedge = w, wedge
+                    if best is None: continue
+                    # the quad on the end edge, with the corner the next vert along already has
+                    q = [sv[i_prev], v, best, welds[i_prev] if i_prev in welds else intended[i_prev]]
+                    if not (quad_is_sound([ M @ co_of(c) for c in q ]) and face_is_placeable(bm, q)):
+                        if DEBUG_OFFSET: print(f'[offset] free end {v.index} -> {best.index} refused: quad is not sound or not placeable')
+                        continue
+                    if DEBUG_OFFSET: print(f'[offset] free end {v.index} welds onto {best.index}: its step is {best_wedge:.1f} degrees off that open edge')
+                    welds[i_end] = best
+                    base[i_end] = best.co - prev_cos[i_end]
+                    used_welds.add(best)
+
             # each row steps from the one before it and is snapped there, so a run of steps follows the
             # source round a curve, and each row asks again whether its ends have a rail to weld onto
             rows, prev_row, prev_cos, prev_prev_cos = [], list(sv), list(cos), None
@@ -3889,7 +3917,9 @@ class LegacyPatches_Logic:
                 base = row_base(prev_cos, welds)
                 if max(b.length for b in base) < 1e-9: return True
                 if k == 0 and (far_row is None or steps != 1):
-                    weld_fit_row0(base, welds, [ prev_cos[i] + base[i] for i in range(n) ])
+                    intended = [ prev_cos[i] + base[i] for i in range(n) ]
+                    weld_fit_row0(base, welds, intended)
+                    if not cyclic: weld_free_ends_row0(base, welds, intended)
 
                 # snap cap: a couple of this row's own steps, averaged rather than maxed so a mitered
                 # corner does not set the cap for the whole row. Past it a vert stays where the step put it.
