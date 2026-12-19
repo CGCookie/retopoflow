@@ -106,4 +106,14 @@ class Theme:
             theme = getattr(Theme, theme_name, Theme.blue)
             apply(Theme.common)
             apply(theme)
+        RFCore.update_theme_backup(context)
+
+    @staticmethod
+    def set_size(context : Context, pref : str, size : int):
+        ''' Set the theme's vertex_size or edge_width. '''
+        RFCore = RFGlobals.RFCore_None
+        # Don't change the theme from preferences when Retopoflow is not running
+        if not RFCore or not RFCore.is_running: return
+        setattr(context.preferences.themes[0].view_3d, pref, size)
+        RFCore.update_theme_backup(context)
 

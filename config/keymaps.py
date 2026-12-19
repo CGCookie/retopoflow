@@ -19,6 +19,7 @@ Created by Jonathan Denning, Jonathan Lampel
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
 '''
 
+import ast
 import bpy
 from bpy.types import Context, KeyMap, KeyMapItem, OperatorProperties
 from typing import TypeAlias
@@ -52,15 +53,15 @@ KMI_OVERRIDES : TypeAlias = list[KMI_OVERRIDE]
 
 KMI_KEY : TypeAlias = tuple[...]
 
-# Marks a property that had no value before RF's override.
-# Sub-keys of a nested operator prop (e.g. mesh.loopcut_slide's TRANSFORM_OT_edge_slide)
-# cannot use delete_keys, because unsetting the group would also discard sub-keys RF never touched.
-KMI_PROP_UNSET = object()
+# Unset props that had no value before RF's override.
+# Sub-keys of a nested operator prop (e.g. mesh.loopcut_slide's TRANSFORM_OT_edge_slide) cannot use delete_keys,
+# because unsetting the group would also discard other sub-keys.
+KMI_PROP_UNSET = None
 
 # Blender can invalidate a km reference or reuse its memory for a different item
 # when it rebuilds the user keyconfig, so use the data to identify it instead.
-# (keymap name, space_type, region_type, kmi id, operator idname, delete_keys, reset_vals)
-KMI_RESET_RECORD : TypeAlias = tuple[str, str, str, int, str, set[str], dict[str, ...]]
+# (keymap name, space_type, region_type, kmi id, operator idname, delete_keys, reset_vals, assign_vals)
+KMI_RESET_RECORD : TypeAlias = tuple[str, str, str, int, str, set[str], dict[str, ...], KMI_OVERRIDE_PROPS]
 
 # Identifies a keymap item RF deactivated
 # (keymap name, space_type, region_type, kmi id, operator idname)
@@ -131,7 +132,7 @@ def get_user_keymap_item(context : Context, idname : str, km_name : str | None =
     return None
 
 
-def _reset_kmi_properties(
+def reset_kmi_properties(
     km_item : KeyMapItem,
     delete_keys : set[str],
     reset_vals : dict[str, ...],
@@ -160,7 +161,7 @@ def _reset_kmi_properties(
                 else:
                     setattr(prop, k, v)
 
-def _override_kmi_properties(
+def override_kmi_properties(
     keymap : KeyMap,
     km_item : KeyMapItem,
     assign_vals : KMI_OVERRIDE_PROPS,  # pyright: ignore[reportUnknownParameterType]
@@ -204,7 +205,7 @@ def _override_kmi_properties(
     reset_keymap_items.append((
         keymap.name, keymap.space_type, keymap.region_type,
         km_item.id, km_item.idname,
-        delete_keys, reset_vals,
+        delete_keys, reset_vals, assign_vals,
     ))
 
 
@@ -220,10 +221,10 @@ def alter_user_keymaps(context : Context):
             for (op_name, test_fn, assign_vals) in retopoflow_keymap_overrides: # pyright: ignore[reportUnknownVariableType]
                 if km_item.idname != op_name or not test_fn(km_item):
                     continue
-                _override_kmi_properties(keymap, km_item, assign_vals)
+                override_kmi_properties(keymap, km_item, assign_vals)
 
 
-def _find_user_kmi(
+def find_user_kmi(
     context : Context,
     km_name : str, space_type : str, region_type : str,
     kmi_id : int, idname : str,
@@ -246,12 +247,12 @@ def _find_user_kmi(
 
 
 def restore_user_keymaps(context : Context):
-    for (km_name, space_type, region_type, kmi_id, idname, delete_keys, reset_vals) in reset_keymap_items:
+    for (km_name, space_type, region_type, kmi_id, idname, delete_keys, reset_vals, _assign_vals) in reset_keymap_items:
         # Resolve the item fresh rather than trusting a reference captured at alter time.
-        km_item = _find_user_kmi(context, km_name, space_type, region_type, kmi_id, idname)
+        km_item = find_user_kmi(context, km_name, space_type, region_type, kmi_id, idname)
         if km_item is None:
             continue # Item was removed or rebuilt beyond recognition, nothing safe to restore.
-        _reset_kmi_properties(km_item, delete_keys, reset_vals)
+        reset_kmi_properties(km_item, delete_keys, reset_vals)
     reset_keymap_items.clear()
 
 
@@ -278,8 +279,50 @@ def suppress_conflicting_keymaps(context : Context):
 def restore_conflicting_keymaps(context : Context):
     for (km_name, space_type, region_type, kmi_id, idname) in suppressed_keymap_items:
         # Resolve the item fresh rather than trusting a reference captured at suppress time.
-        km_item = _find_user_kmi(context, km_name, space_type, region_type, kmi_id, idname)
+        km_item = find_user_kmi(context, km_name, space_type, region_type, kmi_id, idname)
         if km_item is None:
             continue # Item was removed or rebuilt beyond recognition, nothing safe to restore.
         km_item.active = True
     suppressed_keymap_items.clear()
+
+
+def keymap_backup() -> str:
+    ''' The records of the keymap items RF changed as a string, or '' if there are none. '''
+    if not reset_keymap_items and not suppressed_keymap_items:
+        return ''
+    # repr keeps the sets and tuples in the records, and ast.literal_eval reads them back
+    return repr((reset_keymap_items, suppressed_keymap_items))
+
+
+def keymap_item_has_values(km_item : KeyMapItem, vals : KMI_OVERRIDE_PROPS) -> bool: # pyright: ignore[reportUnknownParameterType]
+    ''' True if every operator property in vals has that value on km_item. '''
+    kmi_props = km_item.properties
+    if kmi_props is None:
+        return False
+    for (key, val) in vals.items(): # pyright: ignore[reportUnknownVariableType]
+        prop = getattr(kmi_props, key, None)
+        if not isinstance(val, dict):
+            if prop != val:
+                return False
+        elif not prop or any(getattr(prop, k, None) != v for (k, v) in val.items()): # pyright: ignore[reportUnknownVariableType]
+            return False
+    return True
+
+
+def restore_keymaps_from_backup(context : Context, backup : str):
+    ''' Restore the keymap items recorded in backup, a string from keymap_backup. '''
+    reset_records, suppress_records = ast.literal_eval(backup)
+
+    for (km_name, space_type, region_type, kmi_id, idname, delete_keys, reset_vals, assign_vals) in reset_records:
+        km_item = find_user_kmi(context, km_name, space_type, region_type, kmi_id, idname)
+        # Skip an item the user edited after RF changed it
+        if km_item is None or not keymap_item_has_values(km_item, assign_vals):
+            continue
+        reset_kmi_properties(km_item, delete_keys, reset_vals)
+        # Writing active tags the item, so Blender updates the keymap it stores in preferences
+        km_item.active = km_item.active
+
+    for (km_name, space_type, region_type, kmi_id, idname) in suppress_records:
+        km_item = find_user_kmi(context, km_name, space_type, region_type, kmi_id, idname)
+        if km_item is not None:
+            km_item.active = True

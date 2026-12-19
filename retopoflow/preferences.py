@@ -107,7 +107,7 @@ class RF_Prefs(AddonPreferences):
         default=4,
         min=1,
         max=32,
-        update=lambda self, context: setattr(context.preferences.themes[0].view_3d, 'vertex_size', self.vertex_size)
+        update=lambda self, context: Theme.set_size(context, 'vertex_size', self.vertex_size)
     )
     edge_width: bpy.props.IntProperty(
         name='Edge Width',
@@ -116,7 +116,7 @@ class RF_Prefs(AddonPreferences):
         default=2,
         min=1,
         max=32,
-        update=lambda self, context: setattr(context.preferences.themes[0].view_3d, 'edge_width', self.edge_width)
+        update=lambda self, context: Theme.set_size(context, 'edge_width', self.edge_width)
     )
     theme: bpy.props.EnumProperty(
         name="Theme",
@@ -336,7 +336,6 @@ class RF_Prefs(AddonPreferences):
     )
 
     """ Tablet Input """
-    #region
     stroke_min_distance: bpy.props.IntProperty(
         name='Stroke Sample Distance',
         description=(
@@ -349,7 +348,10 @@ class RF_Prefs(AddonPreferences):
         min=1,
         max=50,
     )
-    #endregion
+
+    """ Backups """
+    user_theme_backup: bpy.props.StringProperty(options={'HIDDEN'})
+    user_keymap_backup: bpy.props.StringProperty(options={'HIDDEN'})
 
     def draw(self, context : Context):
         layout : UILayout = self.layout

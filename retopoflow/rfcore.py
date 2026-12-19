@@ -25,6 +25,7 @@ from bl_ui import space_toolsystem_common
 import bmesh
 from bpy.types import Context, Menu, Event, Depsgraph, Scene, Area, Region, Space, SpaceView3D, RegionView3D, Screen, Header
 
+import json
 import time
 from typing import ClassVar
 from collections.abc import Sequence, Callable
@@ -35,11 +36,12 @@ from . import rfglobals
 
 from ..addon_common.common.blender import iter_all_view3d_areas, iter_all_view3d_spaces
 from ..addon_common.common.debug import debugger
-from ..addon_common.common.resetter import Resetter
+from ..addon_common.common.resetter import Resetter, simple_representation
 from ..config.theme import Theme
 from ..config.keymaps import (
     alter_user_keymaps, restore_user_keymaps,
     suppress_conflicting_keymaps, restore_conflicting_keymaps,
+    keymap_backup, restore_keymaps_from_backup,
 )
 from .common.bmesh import get_object_bmesh, get_bmesh_emesh, clear_object_bmesh, free_object_bmeshes
 from .common.bpy_helper import bpy_ops_retopoflow, RFCORE_OPERATOR_BL_IDNAME, BL_SPACE_TYPES
@@ -196,6 +198,12 @@ class RFCore:
         relax_selected.register()
         space_evenly.register()
         tools_pie.register()
+
+        # Restores user's prefs if they accidentally saved them while RF was active
+        RFCore.restore_user_theme(bpy.context)
+        # Blender builds the user keymaps after add-ons register, so the keymap restore waits for a timer.
+        # Persistent because opening a file at launch removes other timers.
+        bpy.app.timers.register(RFCore.restore_keymap_backup, first_interval=0, persistent=True)
 
         AutoSave.register()
         AutoSave.exclude_modal_operator('RetopoFlow Core')
@@ -620,6 +628,8 @@ class RFCore:
             for s in iter_all_view3d_spaces():
                 show_fade_inactive(s)
 
+        # Reverting to saved preferences can load a theme backup while RF stays registered
+        RFCore.restore_user_theme(context)
         # Always capture theme settings so changes during a session are restored on exit
         RFCore.resetter.store('context.preferences.themes[0].view_3d.vertex_size')
         RFCore.resetter.store('context.preferences.themes[0].view_3d.edge_width')
@@ -634,6 +644,7 @@ class RFCore:
             for pref in settings.keys():
                 prop_path = 'context.preferences.themes[0].view_3d.' + pref
                 RFCore.resetter[prop_path] = settings[pref]
+        RFCore.update_theme_backup(context)
 
         # Set up retopology overlay
         offset = space.overlay.retopology_offset
@@ -650,10 +661,13 @@ class RFCore:
                 show_retopology(s)
 
         mirror.setup_mirror(context)
+        # Reverting to saved preferences can load a keymap backup while RF stays registered
+        RFCore.restore_keymap_backup()
         if prefs.setup_selection_adjustments:
             alter_user_keymaps(context)
         if prefs.setup_suppress_conflicting_keymaps:
             suppress_conflicting_keymaps(context)
+        prefs.user_keymap_backup = keymap_backup()
 
         pinning.setup_pinning(context)
 
@@ -787,6 +801,10 @@ class RFCore:
             if not getattr(RFCore, 'is_saving', False):
                 bpy.context.scene.retopoflow.saved_tool = ''
 
+        def update_keymap_backup():
+            # Empty once both keymap restores have run
+            preferences.RF_Prefs.get_prefs(bpy.context).user_keymap_backup = keymap_backup()
+
         def restore_split_view_overlays():
             # a view split off while RF runs copies RF's overlays and has no stored value
             spaces = list(iter_all_view3d_spaces())
@@ -811,9 +829,61 @@ class RFCore:
             attempt('clean up the mirror', lambda: mirror.cleanup_mirror(bpy.context))
             attempt('restore user keymaps', lambda: restore_user_keymaps(bpy.context))
             attempt('restore conflicting keymaps', lambda: restore_conflicting_keymaps(bpy.context))
+            attempt('clear the keymap backup', update_keymap_backup)
             attempt('restore overlays in split 3D views', restore_split_view_overlays)
         finally:
             attempt('restore the Blender settings', RFCore.resetter.reset)
+            # The resetter is empty after the reset, so this clears the theme backup
+            attempt('clear the theme backup', lambda: RFCore.update_theme_backup(bpy.context))
+
+    @staticmethod
+    def update_theme_backup(context : Context):
+        ''' Copy each theme value RF changed, with the user's value, into the add-on preferences. '''
+        view_3d_theme = context.preferences.themes[0].view_3d
+        backup = {}
+        for pref in ('vertex_size', 'edge_width', *Theme.default):
+            user_value = RFCore.resetter.previous_value('context.preferences.themes[0].view_3d.' + pref)
+            # The resetter has no value while RF is stopped and after Apply Retopology Settings
+            if user_value is None: continue
+            rf_value = simple_representation(getattr(view_3d_theme, pref))
+            if rf_value != user_value:
+                backup[pref] = {'user': user_value, 'retopoflow': rf_value}
+        crease_pref = 'crease' if bpy.app.version >= (5,0,0) else 'edge_crease'
+        user_crease = pinning.original_crease_color
+        rf_crease = list(getattr(view_3d_theme, crease_pref))
+        if user_crease is not None and rf_crease != user_crease:
+            backup[crease_pref] = {'user': user_crease, 'retopoflow': rf_crease}
+        prefs = preferences.RF_Prefs.get_prefs(context)
+        prefs.user_theme_backup = json.dumps(backup) if backup else ''
+
+    @staticmethod
+    def restore_user_theme(context : Context):
+        ''' Set the theme to the user's values from the theme backup, then clear the backup. '''
+        # An add-on enabled without default_set has no entry in preferences.addons
+        addon = context.preferences.addons.get(preferences.addon_name)
+        if not addon or not addon.preferences.user_theme_backup: return
+        backup = json.loads(addon.preferences.user_theme_backup)
+        addon.preferences.user_theme_backup = ''
+        view_3d_theme = context.preferences.themes[0].view_3d
+        # Skip the restore if any value differs from what RF set
+        # A backup from Blender 4.5 or older names edge_crease, which 5.0 does not have, so skip that too
+        for pref, values in backup.items():
+            if simple_representation(getattr(view_3d_theme, pref, None)) != values['retopoflow']: return
+        for pref, values in backup.items():
+            setattr(view_3d_theme, pref, values['user'])
+
+    @staticmethod
+    def restore_keymap_backup():
+        ''' Restore the keymap items in the keymap backup, then clear the backup. '''
+        context = bpy.context
+        # An add-on enabled without default_set has no entry in preferences.addons
+        addon = context.preferences.addons.get(preferences.addon_name)
+        if not addon or not addon.preferences.user_keymap_backup: return
+        backup = addon.preferences.user_keymap_backup
+        addon.preferences.user_keymap_backup = ''
+        # The user keymaps may not be built yet at launch, so update them first
+        context.window_manager.keyconfigs.update()
+        restore_keymaps_from_backup(context, backup)
 
     @staticmethod
     def remove_handlers():
@@ -1216,6 +1286,7 @@ class RFCore:
         for rftool in RFTools.values():
             if resetter := rftool.resetter:
                 resetter.clear()
+        RFCore.update_theme_backup(bpy.context)
 
     @staticmethod
     def resetter_restore_all():
@@ -1223,6 +1294,7 @@ class RFCore:
         for rftool in RFTools.values():
             if resetter := rftool.resetter:
                 resetter.restore()
+        RFCore.update_theme_backup(bpy.context)
 
 
 rfglobals.set_RFCore(RFCore)
