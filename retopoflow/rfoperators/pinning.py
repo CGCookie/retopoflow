@@ -27,9 +27,9 @@ from ..common.operator import RFRegisterClass
 
 DEBUG = False
 
-original_crease_color = [0.8, 0, 0.6]
+original_crease_color = None
 
-# While Retopoflow is running and pinning is enabled, crease_vert is the crease divided by 100.
+# While pinning is set up, crease_vert and crease_edge are the crease divided by 100.
 # A pin adds this amount on top so pinned verts draw using the crease color. Only up to 0.99 so the previous value is preserved.
 PIN_CREASE = 0.99
 
@@ -64,17 +64,31 @@ def setup_pinning(context):
         return
 
     global original_crease_color
-    original_crease_color = [x for x in get_theme_crease(context)]
-    set_theme_crease(context, [1, 0, 0])
+    # Do nothing if pinning is already set up, so the creases are only divided once
+    if original_crease_color is not None:
+        return
 
     bm = bmesh.from_edit_mesh(obj.data)
+    # Pins should probably be a boolean layer, but that was not allowed in Blender 4.2
+    pin_vert_layer = bm.verts.layers.float.get('retopoflow_pins')
+
+    from ..preferences import RF_Prefs
+    if not RF_Prefs.get_prefs(context).setup_pinning:
+        # The preference is off, so remove any pins and leave the creases and their color alone
+        if pin_vert_layer:
+            bm.verts.layers.float.remove(pin_vert_layer)
+            bmesh.update_edit_mesh(obj.data)
+        return
+
+    original_crease_color = [x for x in get_theme_crease(context)]
+    set_theme_crease(context, [1, 0, 0])
+    RFGlobals.RFCore.update_theme_backup(context)
+
     bm.verts.ensure_lookup_table()
     bm.edges.ensure_lookup_table()
 
     crease_vert_layer = bm.verts.layers.float.get('crease_vert')
     crease_edge_layer = bm.edges.layers.float.get('crease_edge')
-    # Pins should probably be a boolean layer, but that was not allowed in Blender 4.2
-    pin_vert_layer = bm.verts.layers.float.get('retopoflow_pins')
 
     if crease_vert_layer:
         for bmv in bm.verts:
@@ -96,12 +110,16 @@ def setup_pinning(context):
 
 
 def restore_pinning(context):
+    global original_crease_color
+    if original_crease_color is None:
+        return
+    set_theme_crease(context, original_crease_color)
+    original_crease_color = None
+    RFGlobals.RFCore.update_theme_backup(context)
+
     obj = context.active_object
     if obj == None:
         return
-
-    global original_crease_color
-    set_theme_crease(context, original_crease_color)
 
     owned = False
     if context.mode == 'EDIT_MESH':
@@ -221,6 +239,7 @@ class RFOperator_PinVerts(RFRegisterClass, bpy.types.Operator):
     @classmethod
     def poll(cls, context):
         RFCore = RFGlobals.RFCore_None
+        if original_crease_color is None: return False
         return RFCore and RFCore.is_running and context.active_object and context.mode == 'EDIT_MESH'
 
     def execute(self, context):
@@ -244,6 +263,7 @@ class RFOperator_UnpinVerts(RFRegisterClass, bpy.types.Operator):
     @classmethod
     def poll(cls, context):
         RFCore = RFGlobals.RFCore_None
+        if original_crease_color is None: return False
         return RFCore and RFCore.is_running and context.active_object and context.mode == 'EDIT_MESH'
 
     def execute(self, context):
